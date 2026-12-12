@@ -389,6 +389,10 @@ fn is_break(timer: &TimerInstance) -> bool {
     matches!(timer.mode, TimerMode::Timer(total) if total <= BREAK_MAX)
 }
 
+/// Последнее движение обрабатывается в конце кадра. Отправляем его и после отпускания.
+fn touch_position_pending(dragging: bool, updated: &mut bool) -> bool {
+    std::mem::take(updated) || dragging
+}
 fn accent_of(config: &AppConfig) -> Color32 {
     Color32::from_rgb(config.primary_color[0], config.primary_color[1], config.primary_color[2])
 }
@@ -577,6 +581,8 @@ pub struct TimerApp {
     music_drag: Option<MusicDrag>,
     /// Окно тащат пальцем: за какую зону, где было касание и якорь виджета в начале (физические пиксели).
     touch_drag: Option<(Id, Pos2, Pos2)>,
+    /// Якорь изменился движением в текущем кадре; старый outer_rect пока не читаем.
+    drag_anchor_updated: bool,
     /// После отпускания плашка доезжает до своего места: откуда и когда отпустили.
     music_snap: Option<(f32, Instant)>,
     /// (высота стопки, сколько стопки над виджетом, масштаб), уже отправленные окну.
@@ -713,6 +719,7 @@ impl TimerApp {
             prev_menu_open: false,
             music_drag: None,
             touch_drag: None,
+            drag_anchor_updated: false,
             music_snap: None,
             applied: None,
             geometry_pending: None,
@@ -1023,6 +1030,8 @@ impl TimerApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
         if visible {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else {
+            self.touch_drag = None;
         }
     }
 
@@ -1102,9 +1111,12 @@ impl TimerApp {
         if let Some((_, start, anchor)) = self.touch_drag.filter(|(id, ..)| *id == resp.id) {
             if resp.dragged() {
                 if let Some(now) = cursor_px() {
-                    self.anchor_px = Some(anchor + (now - start));
-                    // sync_geometry переставит окно к новому якорю в этом же кадре.
-                    self.applied = None;
+                    let target = anchor + (now - start);
+                    if self.anchor_px != Some(target) {
+                        self.anchor_px = Some(target);
+                        self.drag_anchor_updated = true;
+                        ctx.request_repaint();
+                    }
                 }
             } else {
                 self.touch_drag = None;
@@ -1757,7 +1769,8 @@ impl TimerApp {
                 self.geometry_pending = None;
             }
         }
-        if self.geometry_pending.is_none() {
+        let touch_moving = touch_position_pending(self.touch_drag.is_some(), &mut self.drag_anchor_updated);
+        if self.geometry_pending.is_none() && !touch_moving {
             let pads = |above: f32, left: f32| vec2(t::PAD_X + left, t::PAD_TOP + above) * ppp;
             if let (Some(r), Some((_, above, _, left, _))) = (outer, self.applied) {
                 let observed = (r.min.to_vec2() * ppp + pads(above, left)).to_pos2();
@@ -1765,8 +1778,7 @@ impl TimerApp {
                 // позиции (особенно при переезде между мониторами с разным масштабом),
                 // а не перетаскивание. Если принимать его, виджет уползал бы на 1–2 px
                 // при каждом запуске и каждом открытии меню.
-                let jitter = self.anchor_px.is_some_and(|a| (observed - a).length() < 4.0);
-                if !jitter {
+                if self.anchor_px.is_none_or(|a| (observed - a).length() >= 4.0) {
                     self.anchor_px = Some(observed);
                 }
             } else if self.anchor_px.is_none() {
@@ -1786,15 +1798,22 @@ impl TimerApp {
                 || (l - left).abs() > 0.5
                 || (r - right).abs() > 0.5
         });
-        if changed {
+        if changed || touch_moving {
             if let Some(anchor_px) = self.anchor_px {
                 let window_min = pos2(anchor_px.x / ppp - t::PAD_X - left, anchor_px.y / ppp - t::PAD_TOP - above);
-                let window_h = t::PAD_TOP + stack_h + t::PAD_BOTTOM;
-                let window_w = t::WINDOW_W + 2.0 * t::PAD_X + left + right;
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(window_min));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(window_w, window_h)));
-                self.geometry_pending = Some((pos2(window_min.x * ppp, window_min.y * ppp), Instant::now()));
-                self.applied = Some((stack_h, above, ppp, left, right));
+                let expected_px = pos2(window_min.x * ppp, window_min.y * ppp);
+                let requested_px = self.geometry_pending.map(|(position, _)| position)
+                    .or_else(|| outer.map(|r| (r.min.to_vec2() * ppp).to_pos2()));
+                if changed || requested_px.is_none_or(|p| p.distance(expected_px) >= 1.0) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(window_min));
+                    self.geometry_pending = Some((expected_px, Instant::now()));
+                }
+                if changed {
+                    let window_h = t::PAD_TOP + stack_h + t::PAD_BOTTOM;
+                    let window_w = t::WINDOW_W + 2.0 * t::PAD_X + left + right;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(window_w, window_h)));
+                    self.applied = Some((stack_h, above, ppp, left, right));
+                }
             }
         }
     }
@@ -4474,6 +4493,22 @@ impl eframe::App for TimerApp {
         // --- ГЕОМЕТРИЯ ---
         // Окно сразу получает полную высоту стопки (лишнее — прозрачное),
         // а блоки появляются внутри него анимацией. Закрытие — наоборот.
+        if let Some((zone, start, anchor)) = self.touch_drag {
+            if zone == Id::new("notes_drag") && !notes_present {
+                self.touch_drag = None;
+            } else if !ctx.input(|i| i.any_touches()) {
+                // Последнее перемещение и отпускание могут попасть в один кадр.
+                let ended = ctx.input(|i| i.events.iter().any(|e| matches!(e,
+                    egui::Event::Touch { phase: egui::TouchPhase::End, .. })));
+                if ended {
+                    if let Some(now) = cursor_px() {
+                        self.anchor_px = Some(anchor + (now - start));
+                        self.drag_anchor_updated = true;
+                    }
+                }
+                self.touch_drag = None;
+            }
+        }
         self.sync_geometry(&ctx, stack_h, above_ext, left_ext, right_ext);
         if self.hold_until_placed {
             if self.geometry_pending.is_some() {
@@ -4605,6 +4640,14 @@ impl eframe::App for TimerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_outer_rect_after_touch_drag_keeps_latest_anchor() {
+        let mut updated = true;
+        assert!(touch_position_pending(false, &mut updated));
+        assert!(!touch_position_pending(false, &mut updated));
+        assert!(touch_position_pending(true, &mut updated));
+    }
+
 
     /// Повторяет арифметику сетки календаря. До правки здесь стоял .unwrap()
     /// и приложение падало на 31 апреля / 30 февраля.

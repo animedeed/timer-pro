@@ -1,3 +1,5 @@
+**Timer Pro Classic 0.3.5** — последняя версия с прежним интерфейсом. Поддержка завершена. [Скачать Classic](https://github.com/animedeed/timer-pro/releases/tag/v0.3.5) · [Актуальная версия](https://github.com/animedeed/timer-pro/releases/latest)
+
 <div align="center">
 
 <img src="resources/timer.png" width="96" alt="Timer Pro">

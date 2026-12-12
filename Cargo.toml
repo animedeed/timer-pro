@@ -1,6 +1,6 @@
 [package]
 name = "timer_pro"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 
 [dependencies]
@@ -28,3 +28,6 @@ raw-window-handle = "0.6"
 
 [build-dependencies]
 winres = "0.1.12"
+
+[patch.crates-io]
+eframe = { path = "vendor/eframe" }
