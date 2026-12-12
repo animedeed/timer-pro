@@ -8,6 +8,10 @@
 //! Громкость внутри сайта (ползунок на music.yandex.ru) так не изменить — это
 //! умеет только расширение браузера. Ползунок браузера в микшере звучит так же.
 
+mod devices;
+
+pub use devices::{panel, select_device, set_player, Device, Panel};
+
 /// Что сделать с громкостью. Уровни — доли 0..1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum VolumeChange {
@@ -59,6 +63,43 @@ pub fn source_matches(aumid: &str, exe: &str) -> bool {
     exe.chars().count() >= 3 && id.contains(exe)
 }
 
+/// Строгое сопоставление источника SMTC с exe для определения PID музыки.
+/// Здесь допустимы только точные имена процессов, чтобы не выбрать соседнее
+/// приложение с похожим AUMID или именем exe.
+pub(super) fn music_source_matches(aumid: &str, exe: &str) -> bool {
+    let id = aumid.trim().to_lowercase();
+    let exe = exe.trim().to_lowercase();
+    let exe = exe.strip_suffix(".exe").unwrap_or(&exe);
+    if id.is_empty() || exe.is_empty() {
+        return false;
+    }
+
+    let expected: &[&str] = match id.as_str() {
+        "chrome" | "googlechrome" | "chrome.exe" => &["chrome"],
+        "msedge" | "microsoft.microsoftedge" | "msedge.exe" => &["msedge"],
+        "308046b0af4a39cb" => &["firefox"],
+        "opera" | "opera.exe" | "operasoftware.operagxwebbrowser" | "operasoftware.operastable" => &["opera"],
+        id if ["operasoftware.operagxwebbrowser.", "operasoftware.operastable."].iter()
+            .any(|prefix| id.strip_prefix(prefix).is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))) => &["opera"],
+        "spotify" | "spotify.exe" | "spotifyab.spotifymusic_zpdnekdrzrea0!spotify" => &["spotify"],
+        "ru.yandex.desktop.music" | "yandex.music" | "yandexmusic" | "яндекс музыка" => &["яндекс музыка", "yandex music", "yandexmusic"],
+        "yandexbrowser" | "browser" => &["browser"],
+        _ => return id.strip_suffix(".exe") == Some(exe),
+    };
+    expected.contains(&exe)
+}
+
+/// Возвращает PID только при единственном совпадающем PID.
+/// Проверка неоднозначности выполняется до любых проверок mute.
+fn unique_music_pid<'a>(source: &str, candidates: impl IntoIterator<Item = (&'a str, u32)>) -> Option<u32> {
+    let mut matching = candidates
+        .into_iter()
+        .filter(|(exe, _)| music_source_matches(source, exe))
+        .map(|(_, pid)| pid);
+    let first = matching.next()?;
+    matching.all(|pid| pid == first).then_some(first)
+}
+
 /// «chrome» → «Chrome».
 pub fn pretty_app(exe: &str) -> String {
     let stem = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
@@ -90,8 +131,11 @@ pub fn apply(_source: Option<String>, _change: VolumeChange) -> Result<VolumeRes
 }
 
 #[cfg(windows)]
+pub use imp::music_pid;
+
+#[cfg(windows)]
 mod imp {
-    use super::{next_level, pretty_app, source_matches, VolumeChange, VolumeResult};
+    use super::{next_level, pretty_app, source_matches, unique_music_pid, VolumeChange, VolumeResult};
     use windows::core::{Interface, PWSTR};
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -106,6 +150,7 @@ mod imp {
 
     /// Звуковой поток одной программы на одном устройстве.
     struct Stream {
+        pid: u32,
         exe: String,
         volume: ISimpleAudioVolume,
         peak: f32,
@@ -130,7 +175,6 @@ mod imp {
 
     /// Потоки всех программ на всех включённых устройствах вывода (кроме системных звуков и нас).
     unsafe fn streams() -> windows::core::Result<Vec<Stream>> {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
         let me = std::process::id();
@@ -153,13 +197,27 @@ mod imp {
                 let Ok(volume) = control.cast::<ISimpleAudioVolume>() else { continue };
                 let peak = control.cast::<IAudioMeterInformation>().and_then(|m| m.GetPeakValue()).unwrap_or(0.0);
                 let active = control.GetState().map(|s| s == AudioSessionStateActive).unwrap_or(false);
-                out.push(Stream { exe: exe_name(pid), volume, peak, active });
+                out.push(Stream { pid, exe: exe_name(pid), volume, peak, active });
             }
         }
         Ok(out)
     }
 
+    // Для подсветки допустим только однозначный источник выбранной сессии SMTC.
+    pub fn music_pid(source: &str) -> Option<u32> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+            let result = streams().ok().and_then(|all| {
+                let pid = unique_music_pid(source, all.iter().filter(|s| s.active).map(|s| (s.exe.as_str(), s.pid)))?;
+                all.iter().any(|s| s.active && s.pid == pid && !s.volume.GetMute().map(|m| m.as_bool()).unwrap_or(true)).then_some(pid)
+            });
+            windows::Win32::System::Com::CoUninitialize();
+            result
+        }
+    }
+
     pub(super) unsafe fn list() -> Result<Vec<(String, f32, bool, f32, bool)>, String> {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let all = streams().map_err(|e| format!("микшер громкости: {e}"))?;
         Ok(all
             .iter()
@@ -172,6 +230,7 @@ mod imp {
     }
 
     pub(super) unsafe fn run(source: Option<&str>, change: VolumeChange) -> Result<VolumeResult, String> {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let all = streams().map_err(|e| format!("микшер громкости: {e}"))?;
         // 1. Программа из «Сейчас играет».
         let mut exe = source.and_then(|s| all.iter().find(|x| source_matches(s, &x.exe))).map(|x| x.exe.clone());
@@ -218,6 +277,32 @@ mod tests {
         assert!(!source_matches("Chrome", "msedge.exe"));
         assert!(!source_matches("Spotify.exe", "chrome.exe"));
         assert!(!source_matches("", "chrome.exe"));
+    }
+
+    #[test]
+    fn music_sources_match_exact_process_names() {
+        assert!(music_source_matches("OperaSoftware.OperaGXWebBrowser.12345", "opera.exe"));
+        assert!(!music_source_matches("OperaSoftware.OperaGXWebBrowser.12345", "launcher.exe"));
+        assert!(!music_source_matches("OperaSoftware.OperaGXWebBrowser.other", "opera.exe"));
+        assert!(music_source_matches("Chrome", "chrome.exe"));
+        assert!(music_source_matches("MSEdge", "msedge.exe"));
+        assert!(music_source_matches("308046B0AF4A39CB", "firefox.exe"));
+        assert!(music_source_matches("Spotify", "Spotify.exe"));
+        assert!(music_source_matches("ru.yandex.desktop.music", "Яндекс Музыка.exe"));
+        assert!(music_source_matches("YandexBrowser", "browser.exe"));
+        assert!(!music_source_matches("ru.yandex.desktop.music", "browser.exe"));
+        assert!(!music_source_matches("YandexBrowser", "Яндекс Музыка.exe"));
+        assert!(!music_source_matches("Chrome", "not-chrome.exe"));
+        assert!(!music_source_matches("Spotify", "spotify-helper.exe"));
+    }
+
+    #[test]
+    fn music_pid_rejects_ambiguous_processes_before_mute_filtering() {
+        assert_eq!(unique_music_pid("Chrome", [("chrome.exe", 10)]), Some(10));
+        assert_eq!(unique_music_pid("Chrome", [("chrome.exe", 10), ("chrome.exe", 10)]), Some(10));
+        assert_eq!(unique_music_pid("Chrome", [("chrome.exe", 10), ("chrome.exe", 11)]), None);
+        assert_eq!(unique_music_pid("ru.yandex.desktop.music", [("Яндекс Музыка.exe", 20), ("browser.exe", 21)]), Some(20));
+        assert_eq!(unique_music_pid("YandexBrowser", [("Яндекс Музыка.exe", 20), ("browser.exe", 21)]), Some(21));
     }
 
     #[test]

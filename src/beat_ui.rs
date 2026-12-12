@@ -1,0 +1,440 @@
+//! Подсветка плашки. Поток захвата передаёт интерфейсу только время импульса.
+use crate::media::Snapshot;
+use eframe::egui::{self, Color32, Rect, Ui};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub struct MusicGlow {
+    #[cfg(windows)]
+    session: Option<Session>,
+    #[cfg(windows)]
+    exclusive: std::sync::Arc<std::sync::Mutex<()>>,
+    pulse: Option<(Instant, f32)>,
+    playing: bool,
+    faded_at: Option<Instant>,
+}
+
+#[cfg(windows)]
+struct Session {
+    source: String,
+    title: String,
+    artist: String,
+    position: Option<f64>,
+    pulses: std::sync::mpsc::Receiver<Instant>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(windows)]
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+impl Session {
+    fn start(
+        ctx: egui::Context,
+        track: &Snapshot,
+        position: Option<f64>,
+        exclusive: std::sync::Arc<std::sync::Mutex<()>>,
+    ) -> Option<Self> {
+        use crate::beat_capture::{SAMPLE_RATE, capture_until};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = stop.clone();
+        let source = track.source_id.clone();
+        let (tx, pulses) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("music-glow".into())
+            .spawn(move || {
+                let stopped = || cancelled.load(Ordering::Acquire);
+                while !stopped() {
+                    // При смене песни предыдущая активация Windows может ещё выполняться.
+                    let _guard = match exclusive.try_lock() {
+                        Ok(guard) => guard,
+                        Err(std::sync::TryLockError::WouldBlock) => {
+                            std::thread::sleep(Duration::from_millis(25));
+                            continue;
+                        }
+                        Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+                    };
+                    if let Some(pid) = crate::volume::music_pid(&source) {
+                        if stopped() {
+                            return;
+                        }
+                        let mut detector = crate::beat::BeatDetector::new(SAMPLE_RATE);
+                        let mut check_at = Instant::now() + Duration::from_secs(3);
+                        let _ = capture_until(
+                            pid,
+                            Duration::MAX,
+                            || {},
+                            || {
+                                if stopped() {
+                                    return true;
+                                }
+                                if Instant::now() >= check_at {
+                                    check_at = Instant::now() + Duration::from_secs(3);
+                                    return crate::volume::music_pid(&source) != Some(pid)
+                                        || stopped();
+                                }
+                                false
+                            },
+                            |samples| {
+                                if samples.is_empty() {
+                                    detector.reset();
+                                    return;
+                                }
+                                for block in samples.chunks(441) {
+                                    if detector.push(block) && tx.try_send(Instant::now()).is_ok() {
+                                        ctx.request_repaint();
+                                    }
+                                }
+                            },
+                        );
+                    }
+                    drop(_guard);
+                    if !stopped() {
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            source: track.source_id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            position,
+            pulses,
+            stop,
+        })
+    }
+}
+
+impl MusicGlow {
+    pub fn reset(&mut self) {
+        #[cfg(windows)]
+        {
+            self.session = None;
+        }
+        self.pulse = None;
+        self.playing = false;
+        self.faded_at = None;
+    }
+
+    #[cfg(windows)]
+    pub fn sync(&mut self, ctx: &egui::Context, active: bool, snapshot: Option<&Snapshot>) {
+        let Some(track) = snapshot.filter(|s| s.playing && !s.source_id.is_empty()) else {
+            #[cfg(windows)]
+            {
+                self.session = None;
+            }
+            if self.playing {
+                self.playing = false;
+                self.faded_at = Some(Instant::now());
+            }
+            return;
+        };
+        self.playing = true;
+        self.faded_at = None;
+        if !active {
+            self.session = None;
+            return;
+        }
+        let position = track.progress.map(|p| f64::from(p) * track.duration_secs);
+        let changed = self.session.as_ref().is_some_and(|session| {
+            session.source != track.source_id
+                || session.title != track.title
+                || session.artist != track.artist
+                || session.position.zip(position).is_some_and(|(old, new)| {
+                    let tolerance = (track.duration_secs / 100.0).max(4.0);
+                    new < old - tolerance || new > old + tolerance
+                })
+        });
+        if changed {
+            self.session = None;
+            self.faded_at = Some(Instant::now());
+            self.pulse = None;
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.position = position;
+            if let Ok(instant) = session.pulses.try_recv() {
+                let from = self.pulse.map_or(0.0, |(last, initial)| {
+                    envelope(
+                        instant.saturating_duration_since(last).as_secs_f32(),
+                        initial,
+                    )
+                });
+                self.pulse = Some((instant, from));
+            }
+        } else {
+            self.session = Session::start(ctx.clone(), track, position, self.exclusive.clone());
+        }
+        self.faded_at = None;
+    }
+
+    #[cfg(not(windows))]
+    pub fn sync(&mut self, _: &egui::Context, _: bool, _: Option<&Snapshot>) {}
+
+    /// Полный фон плеера; вызывается до отрисовки его содержимого.
+    pub fn backdrop(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        accent: Color32,
+        light: bool,
+        above: bool,
+        playing: bool,
+        motion: bool,
+        enabled: bool,
+        preview: Option<Duration>,
+    ) {
+        if !ui.is_rect_visible(rect) || rect.width() <= 2.0 || rect.height() <= 2.0 {
+            return;
+        }
+        let fade = if playing {
+            1.
+        } else {
+            self.faded_at
+                .map_or(0., |at| decay(at.elapsed().as_secs_f32()))
+        };
+        let beat = if let Some(elapsed) = preview {
+            envelope((elapsed.as_millis() % 500) as f32 / 1000.0, 0.0)
+        } else {
+            self.pulse.map_or(0., |(instant, from)| {
+                envelope(instant.elapsed().as_secs_f32(), from)
+            }) * fade
+        };
+        let base = if motion {
+            if enabled { 0.38 } else { 0.64 }
+        } else {
+            0.
+        };
+        let power = (base * fade + beat * 0.62).min(1.);
+        let animated = preview.is_some() || (motion && fade > 0.) || beat > 0.001;
+        let time = ui.input(|i| i.time as f32);
+        let (mesh, outline) = backdrop_mesh(rect, accent, light, above, time, power, beat);
+        ui.painter().add(mesh);
+        ui.painter().add(egui::Shape::closed_line(
+            outline,
+            egui::Stroke::new(
+                1.0,
+                if light {
+                    Color32::from_rgba_unmultiplied(91, 156, 142, 100)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 75)
+                },
+            ),
+        ));
+        if animated {
+            schedule_frame(ui, 33);
+        }
+    }
+}
+
+// Полосы заполняют вогнутый волнистый контур без отсечения свечения.
+fn backdrop_mesh(
+    rect: Rect,
+    accent: Color32,
+    light: bool,
+    above: bool,
+    time: f32,
+    power: f32,
+    beat: f32,
+) -> (egui::Mesh, Vec<egui::Pos2>) {
+    use std::f32::consts::PI;
+    const STEPS: usize = 160;
+    let body = rect.height() * 66.0 / 82.0;
+    let wave_space = rect.height() - body;
+    let radius = (body * (if light { 24.0 } else { 31.0 }) / 66.0).min(rect.width() / 2.0);
+    let base = if light {
+        Color32::from_rgb(222, 244, 234)
+    } else {
+        Color32::from_rgb(24, 25, 42)
+    };
+    let tint = if light {
+        accent.lerp_to_gamma(Color32::from_rgb(177, 229, 208), 0.65)
+    } else {
+        accent
+    };
+    let mut mesh = egui::Mesh::default();
+    let mut top = Vec::with_capacity(STEPS + 1);
+    let mut bottom = Vec::with_capacity(STEPS + 1);
+    for i in 0..=STEPS {
+        let x = rect.width() * i as f32 / STEPS as f32;
+        let edge = x.min(rect.width() - x);
+        let round = if edge < radius {
+            radius - (radius * radius - (radius - edge).powi(2)).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        let f = ((x - radius) / (rect.width() - 2.0 * radius).max(0.001)).clamp(0.0, 1.0);
+        let env = (PI * f).sin().max(0.0).powf(0.65);
+        let u = ((f - 0.5).powi(2) + 0.0004).sqrt() - 0.02;
+        let pulse = 0.5 + 0.5 * (time * 2.0 * PI + u * 3.0).cos();
+        let a = if light {
+            (0.5 + 0.5 * (14.0 * PI * u + (time * 2.7).sin() * (u * 6.0).sin()).cos()).powf(1.6)
+        } else {
+            0.5 + 0.5 * (8.0 * PI * u - time * 3.3).cos()
+        };
+        let b = 0.5 + 0.5 * (20.0 * u + time * 4.0).sin();
+        let wave = wave_space
+            * power
+            * env
+            * (1.3 + (if light { 13.0 } else { 10.0 }) * a * (0.4 + 0.4 * pulse + 0.2 * b))
+            / 16.0;
+        let y0 = round;
+        let y1 = body - round + wave;
+        let point = |y: f32| {
+            egui::pos2(
+                rect.left() + x,
+                if above {
+                    rect.bottom() - y
+                } else {
+                    rect.top() + y
+                },
+            )
+        };
+        top.push(point(y0));
+        bottom.push(point(y1));
+        let glow =
+            (-(x / rect.width() - 0.28 - 0.17 * power * (time * 0.86).sin()).powi(2) / 0.065).exp();
+        let glow2 = (-(x / rect.width() - 0.83).powi(2) / 0.045).exp();
+        let strength = if light { 0.15 } else { 0.35 };
+        let color = base.lerp_to_gamma(
+            tint,
+            ((glow + glow2 * 0.45) * strength * (0.75 + power * 0.35 + beat * 0.8)).min(0.75),
+        );
+        let middle = base.lerp_to_gamma(color, 0.75);
+        let index = mesh.vertices.len() as u32;
+        for (y, c) in [(y0, color), ((y0 + y1) * 0.5, middle), (y1, color)] {
+            mesh.colored_vertex(point(y), c);
+        }
+        if i > 0 {
+            for row in 0..2 {
+                let a = index - 3 + row;
+                let b = index + row;
+                mesh.add_triangle(a, b, b + 1);
+                mesh.add_triangle(a, b + 1, a + 1);
+            }
+        }
+    }
+    bottom.reverse();
+    top.extend(bottom);
+    (mesh, top)
+}
+
+fn decay(seconds: f32) -> f32 {
+    let v = (1. - seconds / 0.65).clamp(0., 1.);
+    v * v * (3. - 2. * v)
+}
+
+fn schedule_frame(ui: &Ui, delay_ms: u64) {
+    // egui 0.36 вычитает predicted_dt из задержки. Без поправки получаем
+    // непрерывные перерисовки даже для короткого подъёма яркости.
+    let prediction = ui.input(|i| i.predicted_dt);
+    ui.ctx().request_repaint_after(
+        Duration::from_millis(delay_ms)
+            + Duration::try_from_secs_f32(prediction).unwrap_or_default(),
+    );
+}
+
+fn envelope(age: f32, from: f32) -> f32 {
+    let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
+    if age < 0.08 {
+        from + (1.0 - from) * smooth(age / 0.08)
+    } else {
+        1.0 - smooth(((age - 0.08) / 0.32).min(1.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backdrop_geometry_is_symmetric_mirrored_and_bounded() {
+        for width in [326.0, 350.0] {
+            let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(width, 82.0));
+            for time in [0.0, 0.37, 1.2] {
+                let (mesh, outline) =
+                    backdrop_mesh(rect, Color32::LIGHT_BLUE, false, false, time, 1.0, 0.5);
+                let (mirror, _) =
+                    backdrop_mesh(rect, Color32::LIGHT_BLUE, false, true, time, 1.0, 0.5);
+                assert!(mesh.is_valid() && mirror.is_valid());
+                assert!(outline.iter().all(|p| rect.expand(0.001).contains(*p)));
+                for (a, b) in mesh.vertices.iter().zip(&mirror.vertices) {
+                    assert!((a.pos.x - b.pos.x).abs() < 0.001);
+                    assert!((a.pos.y + b.pos.y - rect.top() - rect.bottom()).abs() < 0.001);
+                }
+                for i in 0..=160 {
+                    let a = mesh.vertices[i * 3 + 2].pos.y;
+                    let b = mesh.vertices[(160 - i) * 3 + 2].pos.y;
+                    assert!((a - b).abs() < 0.001);
+                }
+            }
+        }
+    }
+    #[test]
+    fn backdrop_moves_only_when_power_is_present() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(326.0, 82.0));
+        let render =
+            |time, power| backdrop_mesh(rect, Color32::LIGHT_BLUE, true, false, time, power, 0.0).0;
+        let positions =
+            |mesh: egui::Mesh| mesh.vertices.into_iter().map(|v| v.pos).collect::<Vec<_>>();
+        assert_eq!(positions(render(0.0, 0.0)), positions(render(1.0, 0.0)));
+        assert_ne!(positions(render(0.0, 0.35)), positions(render(1.0, 0.35)));
+    }
+    #[test]
+    fn pulse_is_continuous_on_fast_beats() {
+        let prior = envelope(0.2, 0.0);
+        assert!(prior > 0.0 && prior < 1.0);
+        assert_eq!(envelope(0.0, prior), prior);
+        assert_eq!(envelope(0.08, prior), 1.0);
+        assert_eq!(envelope(0.41, prior), 0.0);
+    }
+    #[test]
+    fn pause_fades_without_a_jump() {
+        assert_eq!(decay(0.), 1.);
+        assert!((decay(0.325) - 0.5).abs() < 0.001);
+        assert_eq!(decay(0.65), 0.);
+        assert_eq!(decay(1.), 0.);
+    }
+
+    #[test]
+    fn real_attack_gain_is_visible_and_bounded() {
+        use crate::beat::attack_gain;
+        assert!(attack_gain(0.02, 0.001) > 0.7);
+        assert_eq!(attack_gain(0.0001, 0.01), 0.0);
+        assert!(attack_gain(1.0, 0.0001) <= 1.0);
+    }
+    #[test]
+    fn backdrop_stays_inside_and_responds_to_accent_and_pulse() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(326.0, 82.0));
+        let render = |accent, beat| backdrop_mesh(rect, accent, false, false, 0.0, 0.35, beat).0;
+        let a = render(Color32::LIGHT_BLUE, 0.0);
+        let b = render(Color32::LIGHT_RED, 0.0);
+        let c = render(Color32::LIGHT_BLUE, 1.0);
+        assert!(a.is_valid());
+        assert!(
+            a.vertices
+                .iter()
+                .all(|v| rect.expand(0.001).contains(v.pos))
+        );
+        assert!(
+            a.vertices
+                .iter()
+                .zip(&b.vertices)
+                .any(|(x, y)| x.color != y.color)
+        );
+        assert!(
+            a.vertices
+                .iter()
+                .zip(&c.vertices)
+                .any(|(x, y)| x.color != y.color)
+        );
+    }
+}

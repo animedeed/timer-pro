@@ -1,8 +1,8 @@
-use serde::{Deserialize, Serialize};
-use chrono::{DateTime, Local};
-use std::path::PathBuf;
 use crate::notes::{Folder, Note, NotesSort};
 use crate::timer_logic::TimerInstance;
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct HistoryEntry {
@@ -19,7 +19,16 @@ pub struct HistoryEntry {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct AppConfig {
+    /// Длительности четырёх быстрых таймеров в секундах.
+    #[serde(deserialize_with = "deserialize_quick_seconds")]
+    pub quick_seconds: [u64; 4],
+    // Старые файлы сохраняют явный RGB, новые установки используют акцент темы.
+    #[serde(default)]
+    pub automatic_accent: bool,
     pub primary_color: [u8; 3],
+    pub music_sound_button: bool,
+    /// Декоративное движение не требует захвата звука.
+    pub music_motion: bool,
     pub data_path: Option<PathBuf>, // Используем PathBuf для путей
     pub alarm_sound: Option<String>,
     pub alarm_volume: f32,
@@ -33,6 +42,8 @@ pub struct AppConfig {
     pub widget_pos_px: Option<[i32; 2]>,
     /// Плашка «Сейчас играет» (системные медиаконтролы Windows).
     pub music_enabled: bool,
+    /// Переливающаяся рамка в ритм музыки.
+    pub music_glow: bool,
     /// Прятать плашку через 3 с, если ничего не играет; иначе — мини-плашка 32 px.
     pub music_hide_idle: bool,
     /// Ставить музыку на паузу, когда звенит будильник.
@@ -62,10 +73,21 @@ pub struct AppConfig {
     pub light_theme: bool,
 }
 
+fn deserialize_quick_seconds<'de, D>(deserializer: D) -> Result<[u64; 4], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = serde_json::Value::deserialize(deserializer)?;
+    Ok(std::array::from_fn(|i| {
+        values[i].as_u64().filter(|v| (1..=crate::presets::MAX).contains(v)).unwrap_or(crate::presets::DEFAULTS[i])
+    }))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
-    pub active_timers: Vec<TimerInstance>, pub history: Vec<HistoryEntry>,
+    pub active_timers: Vec<TimerInstance>,
+    pub history: Vec<HistoryEntry>,
     /// Заметки-задачи и их папки.
     pub notes: Vec<Note>,
     pub folders: Vec<Folder>,
@@ -74,7 +96,11 @@ pub struct AppState {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            quick_seconds: crate::presets::DEFAULTS,
+            automatic_accent: true,
             primary_color: [100, 120, 255],
+            music_sound_button: true,
+            music_motion: true,
             data_path: None,
             // None означает встроенный в бинарник звук, а не файл на диске.
             alarm_sound: None,
@@ -83,6 +109,7 @@ impl Default for AppConfig {
             window_pos: None,
             widget_pos_px: None,
             music_enabled: true,
+            music_glow: false,
             music_hide_idle: true,
             music_pause_on_alarm: true,
             music_resume_on_focus: false,

@@ -156,11 +156,11 @@ fn checkbox(ui: &Ui, rect: Rect, id: Id, checked: bool, accent: Color32) -> Resp
     }
     let p = ui.painter();
     if checked {
-        p.rect_filled(rect, 5u8, accent);
+        p.rect_filled(rect, if t::is_light() { 9u8 } else { 5u8 }, accent);
         p.text(rect.center(), Align2::CENTER_CENTER, ph::CHECK, t::icon(rect.width() * 0.72, false), t::on_accent(accent));
     } else {
         let color = if resp.hovered() { accent } else { t::TEXT_TERTIARY() };
-        p.rect_stroke(rect, 5u8, Stroke::new(1.5, color), StrokeKind::Inside);
+        p.rect_stroke(rect, if t::is_light() { 9u8 } else { 5u8 }, Stroke::new(1.5, color), StrokeKind::Inside);
     }
     resp
 }
@@ -262,8 +262,6 @@ const MONTHS_GENITIVE: [&str; 12] = [
 ];
 const WEEKDAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
-/// Пресеты: минуты и имя создаваемого таймера.
-const PRESETS: [(u64, &str); 4] = [(25, "Фокус 25"), (5, "Перерыв 5"), (15, "Перерыв 15"), (45, "Фокус 45")];
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab { Timers, Calendar, Settings, System }
@@ -389,8 +387,15 @@ fn is_break(timer: &TimerInstance) -> bool {
     matches!(timer.mode, TimerMode::Timer(total) if total <= BREAK_MAX)
 }
 
+/// Последнее движение обрабатывается в конце кадра. Отправляем его и после отпускания.
+fn touch_position_pending(dragging: bool, updated: &mut bool) -> bool {
+    std::mem::take(updated) || dragging
+}
 fn accent_of(config: &AppConfig) -> Color32 {
-    Color32::from_rgb(config.primary_color[0], config.primary_color[1], config.primary_color[2])
+    let [r, g, b] = if config.automatic_accent {
+        t::theme_accent(config.light_theme)
+    } else { config.primary_color };
+    Color32::from_rgb(r, g, b)
 }
 
 /// Перетаскивание окна за блок: курсор grab, при зажатии grabbing.
@@ -577,6 +582,8 @@ pub struct TimerApp {
     music_drag: Option<MusicDrag>,
     /// Окно тащат пальцем: за какую зону, где было касание и якорь виджета в начале (физические пиксели).
     touch_drag: Option<(Id, Pos2, Pos2)>,
+    /// Якорь изменился движением в текущем кадре; старый outer_rect пока не читаем.
+    drag_anchor_updated: bool,
     /// После отпускания плашка доезжает до своего места: откуда и когда отпустили.
     music_snap: Option<(f32, Instant)>,
     /// (высота стопки, сколько стопки над виджетом, масштаб), уже отправленные окну.
@@ -597,6 +604,12 @@ pub struct TimerApp {
     // музыка
     media: MediaController,
     music_last: Option<Snapshot>,
+    sound: crate::sound_panel::SoundPanel,
+    cover_color: Option<Color32>,
+    music_width: f32,
+    music_glow: crate::beat_ui::MusicGlow,
+    glow_preview: Option<Instant>,
+    disc_angle: f32,
     music_seen_at: Option<Instant>,
     music_slot_h: f32,
     music_last_h: f32,
@@ -713,6 +726,7 @@ impl TimerApp {
             prev_menu_open: false,
             music_drag: None,
             touch_drag: None,
+            drag_anchor_updated: false,
             music_snap: None,
             applied: None,
             geometry_pending: None,
@@ -723,6 +737,12 @@ impl TimerApp {
             system_frame_removed: false,
             media: MediaController::start(cc.egui_ctx.clone()),
             music_last: None,
+            sound: Default::default(),
+            cover_color: None,
+            music_width: t::MUSIC_W,
+            music_glow: crate::beat_ui::MusicGlow::default(),
+            glow_preview: std::env::args_os().any(|a| a == "--glow-preview").then(Instant::now),
+            disc_angle: 0.,
             music_seen_at: None,
             music_slot_h: t::MUSIC_H,
             music_last_h: t::MUSIC_H,
@@ -1023,6 +1043,8 @@ impl TimerApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
         if visible {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else {
+            self.touch_drag = None;
         }
     }
 
@@ -1102,9 +1124,12 @@ impl TimerApp {
         if let Some((_, start, anchor)) = self.touch_drag.filter(|(id, ..)| *id == resp.id) {
             if resp.dragged() {
                 if let Some(now) = cursor_px() {
-                    self.anchor_px = Some(anchor + (now - start));
-                    // sync_geometry переставит окно к новому якорю в этом же кадре.
-                    self.applied = None;
+                    let target = anchor + (now - start);
+                    if self.anchor_px != Some(target) {
+                        self.anchor_px = Some(target);
+                        self.drag_anchor_updated = true;
+                        ctx.request_repaint();
+                    }
                 }
             } else {
                 self.touch_drag = None;
@@ -1379,6 +1404,7 @@ impl TimerApp {
                     return Err(format!("{} не даёт перематывать", snap.source));
                 }
                 self.media.send(MediaCmd::SeekBy(secs));
+                self.music_glow.reset();
             }
             VoiceCommand::SeekStart => {
                 let snap = self.music_last.as_ref().ok_or("Сейчас ничего не играет")?;
@@ -1690,6 +1716,13 @@ impl TimerApp {
         if has {
             self.music_last = snap;
         }
+        // При закрытии источника оставляем обложку до окончания затухания.
+        if !has && self.music_seen_at.is_some_and(|at| at.elapsed() < Duration::from_millis(650)) {
+            if let Some(last) = &mut self.music_last {
+                last.playing = false;
+                return MusicMode::Full;
+            }
+        }
         if has {
             MusicMode::Full
         } else if !self.config.music_hide_idle {
@@ -1704,11 +1737,17 @@ impl TimerApp {
     fn update_cover_texture(&mut self, ctx: &egui::Context) {
         let Some(cover) = self.music_last.as_ref().and_then(|s| s.cover.clone()) else {
             self.cover = None;
+            self.cover_color = None;
             return;
         };
         if self.cover.as_ref().map(|(k, _)| *k) == Some(cover.key) {
             return;
         }
+        self.cover_color = cover.rgba.chunks_exact(4).step_by(7)
+            .filter(|p| p[3] > 128)
+            .max_by_key(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap())
+            .filter(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap() > 45)
+            .map(|p| Color32::from_rgb(p[0],p[1],p[2]));
         let image = egui::ColorImage::from_rgba_unmultiplied(cover.size, &cover.rgba);
         let tex = ctx.load_texture("music-cover", image, egui::TextureOptions::LINEAR);
         self.cover = Some((cover.key, tex));
@@ -1757,7 +1796,8 @@ impl TimerApp {
                 self.geometry_pending = None;
             }
         }
-        if self.geometry_pending.is_none() {
+        let touch_moving = touch_position_pending(self.touch_drag.is_some(), &mut self.drag_anchor_updated);
+        if self.geometry_pending.is_none() && !touch_moving {
             let pads = |above: f32, left: f32| vec2(t::PAD_X + left, t::PAD_TOP + above) * ppp;
             if let (Some(r), Some((_, above, _, left, _))) = (outer, self.applied) {
                 let observed = (r.min.to_vec2() * ppp + pads(above, left)).to_pos2();
@@ -1765,8 +1805,7 @@ impl TimerApp {
                 // позиции (особенно при переезде между мониторами с разным масштабом),
                 // а не перетаскивание. Если принимать его, виджет уползал бы на 1–2 px
                 // при каждом запуске и каждом открытии меню.
-                let jitter = self.anchor_px.is_some_and(|a| (observed - a).length() < 4.0);
-                if !jitter {
+                if self.anchor_px.is_none_or(|a| (observed - a).length() >= 4.0) {
                     self.anchor_px = Some(observed);
                 }
             } else if self.anchor_px.is_none() {
@@ -1786,15 +1825,22 @@ impl TimerApp {
                 || (l - left).abs() > 0.5
                 || (r - right).abs() > 0.5
         });
-        if changed {
+        if changed || touch_moving {
             if let Some(anchor_px) = self.anchor_px {
                 let window_min = pos2(anchor_px.x / ppp - t::PAD_X - left, anchor_px.y / ppp - t::PAD_TOP - above);
-                let window_h = t::PAD_TOP + stack_h + t::PAD_BOTTOM;
-                let window_w = t::WINDOW_W + 2.0 * t::PAD_X + left + right;
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(window_min));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(window_w, window_h)));
-                self.geometry_pending = Some((pos2(window_min.x * ppp, window_min.y * ppp), Instant::now()));
-                self.applied = Some((stack_h, above, ppp, left, right));
+                let expected_px = pos2(window_min.x * ppp, window_min.y * ppp);
+                let requested_px = self.geometry_pending.map(|(position, _)| position)
+                    .or_else(|| outer.map(|r| (r.min.to_vec2() * ppp).to_pos2()));
+                if changed || requested_px.is_none_or(|p| p.distance(expected_px) >= 1.0) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(window_min));
+                    self.geometry_pending = Some((expected_px, Instant::now()));
+                }
+                if changed {
+                    let window_h = t::PAD_TOP + stack_h + t::PAD_BOTTOM;
+                    let window_w = t::WINDOW_W + 2.0 * t::PAD_X + left + right;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(window_w, window_h)));
+                    self.applied = Some((stack_h, above, ppp, left, right));
+                }
             }
         }
     }
@@ -1851,7 +1897,7 @@ impl TimerApp {
         } else {
             t::BLOCK_STROKE()
         };
-        kit::paint_block(ui.painter(), rect, stroke);
+        ui.painter().rect(rect, if t::is_light() { 19u8 } else { 31u8 }, t::BLOCK_BG(), Stroke::new(1.0, stroke), StrokeKind::Inside);
 
         // Drag-зона выделяется ДО кнопок: в egui при наложении выигрывает виджет,
         // добавленный позже, поэтому кнопки забирают клик, а всё остальное тащит окно.
@@ -1862,11 +1908,12 @@ impl TimerApp {
 
         // Слева — кнопка заметок: панель открывается с этой же стороны.
         // Перетаскивать виджет можно за любое место, поэтому ручка-точки больше не нужна.
-        let notes_r = Rect::from_min_size(pos2(rect.left() + 4.0, cy - 20.0), vec2(28.0, 40.0));
+        let notes_r = Rect::from_min_size(pos2(rect.left() + 10.0, cy - 18.0), vec2(36.0, 36.0));
         let notes_color = if self.notes_open { accent } else { t::TEXT_TERTIARY() };
         let notes_style = ButtonStyle {
             hover_color: if self.notes_open { accent } else { t::TEXT_PRIMARY() },
-            ..ButtonStyle::ghost(notes_color, t::RADIUS_CTRL)
+            fill: if self.notes_open { t::tint(accent, 40) } else { Color32::TRANSPARENT },
+            ..ButtonStyle::ghost(notes_color, t::key_radius())
         };
         if kit::button(ui, notes_r, Id::new("w_notes"), Content::Icon { glyph: ph::NOTEPAD, size: 18.0, fill: self.notes_open }, notes_style, true)
             .on_hover_text("Заметки")
@@ -1882,13 +1929,8 @@ impl TimerApp {
         // Справа налево: закрыть, разделитель, меню, группа play/stop или «Тихо».
         let right = rect.right() - 12.0;
         let close_r = Rect::from_center_size(pos2(right - 14.0, cy), vec2(28.0, 28.0));
-        let sep_x = close_r.left() - 8.5;
-        ui.painter().line_segment([pos2(sep_x, cy - 12.0), pos2(sep_x, cy + 12.0)], Stroke::new(1.0, t::LINE()));
-        let menu_r = Rect::from_min_size(pos2(sep_x - 8.5 - 40.0, cy - 20.0), vec2(40.0, 40.0));
-        // Play, stop и меню — с одинаковым шагом 4 px. В макете до меню было 8,
-        // и тройка кнопок выглядела несимметрично.
-        let group_right = menu_r.left() - 4.0;
-        let group_left = group_right - 84.0;
+        let menu_r = Rect::from_min_size(pos2(close_r.left() - 42.0, cy - 18.0), vec2(36.0, 36.0));
+        let group_left = menu_r.left() - 82.0;
 
         // Текст: метка с иконкой режима над крупным временем.
         let text_left = notes_r.right() + 4.0;
@@ -1946,11 +1988,11 @@ impl TimerApp {
         } else {
             t::TEXT_PRIMARY()
         };
-        kit::text(ui, pos2(text_left, top + 16.0 + 15.0), Align2::LEFT_CENTER, &time, t::mono_medium(26.0), time_color);
+        kit::text(ui, pos2(text_left, top + 16.0 + 15.0), Align2::LEFT_CENTER, &time, if t::is_light() { t::medium(26.0) } else { t::mono_medium(24.0) }, time_color);
 
         // Кнопки.
         if ringing {
-            let quiet_r = Rect::from_min_size(pos2(group_left, cy - 20.0), vec2(84.0, 40.0));
+            let quiet_r = Rect::from_min_size(pos2(group_left, cy - 18.0), vec2(77.0, 36.0));
             let resp = kit::button(
                 ui, quiet_r, Id::new("w_quiet"),
                 Content::IconText { glyph: ph::BELL_SLASH, size: 16.0, fill: false, label: "Тихо", font: t::medium(13.0), gap: 6.0 },
@@ -1960,31 +2002,31 @@ impl TimerApp {
                 self.silence(true);
             }
         } else if let Some(tm) = &timer {
-            let play_r = Rect::from_min_size(pos2(group_left, cy - 20.0), vec2(40.0, 40.0));
-            let stop_r = Rect::from_min_size(pos2(group_left + 44.0, cy - 20.0), vec2(40.0, 40.0));
+            let play_r = Rect::from_min_size(pos2(group_left, cy - 18.0), vec2(36.0, 36.0));
+            let stop_r = Rect::from_min_size(pos2(group_left + 41.0, cy - 18.0), vec2(36.0, 36.0));
             let can_play = matches!(state, WidgetState::Running | WidgetState::Paused);
-            let play_style = if can_play { ButtonStyle::accent(accent, t::RADIUS_BTN_LG) } else { ButtonStyle::secondary(t::RADIUS_BTN_LG) };
+            let play_style = if can_play { ButtonStyle::solid(accent, t::key_radius()) } else { ButtonStyle::secondary(t::key_radius()) };
             let glyph = if state == WidgetState::Running { ph::PAUSE } else { ph::PLAY };
             if kit::button(ui, play_r, Id::new("w_play"), Content::Icon { glyph, size: 20.0, fill: true }, play_style, can_play).clicked() {
                 self.toggle_timer(tm.id);
             }
-            if kit::button(ui, stop_r, Id::new("w_stop"), Content::Icon { glyph: ph::STOP, size: 18.0, fill: true }, ButtonStyle::secondary(t::RADIUS_BTN_LG), true)
+            if kit::button(ui, stop_r, Id::new("w_stop"), Content::Icon { glyph: ph::STOP, size: 18.0, fill: true }, ButtonStyle::secondary(t::key_radius()), true)
                 .on_hover_text("Остановить и записать в историю")
                 .clicked()
             {
                 self.remove_timer(tm.id, true);
             }
         } else {
-            let play_r = Rect::from_min_size(pos2(group_left, cy - 20.0), vec2(40.0, 40.0));
-            let stop_r = Rect::from_min_size(pos2(group_left + 44.0, cy - 20.0), vec2(40.0, 40.0));
-            kit::button(ui, play_r, Id::new("w_play"), Content::Icon { glyph: ph::PLAY, size: 20.0, fill: true }, ButtonStyle::secondary(t::RADIUS_BTN_LG), false);
-            kit::button(ui, stop_r, Id::new("w_stop"), Content::Icon { glyph: ph::STOP, size: 18.0, fill: true }, ButtonStyle::secondary(t::RADIUS_BTN_LG), false);
+            let play_r = Rect::from_min_size(pos2(group_left, cy - 18.0), vec2(36.0, 36.0));
+            let stop_r = Rect::from_min_size(pos2(group_left + 41.0, cy - 18.0), vec2(36.0, 36.0));
+            kit::button(ui, play_r, Id::new("w_play"), Content::Icon { glyph: ph::PLAY, size: 20.0, fill: true }, ButtonStyle::secondary(t::key_radius()), false);
+            kit::button(ui, stop_r, Id::new("w_stop"), Content::Icon { glyph: ph::STOP, size: 18.0, fill: true }, ButtonStyle::secondary(t::key_radius()), false);
         }
 
         let (menu_glyph, menu_style) = if self.menu_open {
-            (if self.menu_up { ph::CARET_UP } else { ph::CARET_DOWN }, ButtonStyle::accent(accent, t::RADIUS_BTN_LG))
+            (if self.menu_up { ph::CARET_DOWN } else { ph::CARET_UP }, ButtonStyle::secondary_bright(t::key_radius()))
         } else {
-            (ph::LIST, ButtonStyle::secondary(t::RADIUS_BTN_LG))
+            (if self.menu_up { ph::CARET_UP } else { ph::CARET_DOWN }, ButtonStyle::secondary_bright(t::key_radius()))
         };
         if kit::button(ui, menu_r, Id::new("w_menu"), Content::Icon { glyph: menu_glyph, size: 20.0, fill: false }, menu_style, true).clicked() {
             self.menu_open = !self.menu_open;
@@ -2011,7 +2053,14 @@ impl TimerApp {
         let ctx = ui.ctx().clone();
         // Перетаскивание плашки между местами над и под виджетом обрабатывается
         // в раскладке стопки (см. ui()): там известно положение виджета.
-        kit::paint_block(ui.painter(), rect, t::BLOCK_STROKE());
+        let above = self.config.music_above;
+        if rect.height() >= t::MUSIC_H - 0.1 {
+            self.music_glow.backdrop(ui, rect, self.cover_color.unwrap_or(accent),
+                t::is_light(), above, self.music_last.as_ref().is_some_and(|s| s.playing),
+                self.config.music_motion, self.config.music_glow, self.glow_preview.map(|s| s.elapsed()));
+        } else {
+            kit::paint_block(ui.painter(), rect, t::BLOCK_STROKE());
+        }
 
         // Плашка ↔ мини: высота анимируется, текст сменяется кросс-фейдом.
         let full_alpha = ((rect.height() - t::MUSIC_MINI_H) / (t::MUSIC_H - t::MUSIC_MINI_H)).clamp(0.0, 1.0);
@@ -2030,18 +2079,37 @@ impl TimerApp {
         if full_alpha <= 0.0 {
             return;
         }
-        let full_rect = Rect::from_min_size(rect.min, vec2(rect.width(), t::MUSIC_H));
+        let full_rect = Rect::from_min_size(rect.min + vec2(0., if above {16.} else {0.}), vec2(rect.width(), 66.));
         let mut full = content.new_child(UiBuilder::new().max_rect(full_rect).id_salt("music_full"));
         full.multiply_opacity(full_alpha);
-        let cy = full_rect.center().y;
+        let cy = full_rect.top() + 25.0;
 
-        // Обложка 40×40 или заглушка.
-        let cover_r = Rect::from_min_size(pos2(full_rect.left() + 8.0, cy - 20.0), vec2(40.0, 40.0));
+        // Обложка 34×34 или заглушка.
+        let cover_r = Rect::from_min_size(pos2(full_rect.left() + 18.0, cy - 17.0), vec2(34.0, 34.0));
         match &self.cover {
             Some((_, tex)) if snap.cover.is_some() => {
-                egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), vec2(40.0, 40.0)))
-                    .corner_radius(t::RADIUS_CTRL)
-                    .paint_at(&full, cover_r);
+                if t::is_light() {
+                    let speed = ctx.animate_bool_with_time(Id::new("disc_motion"), self.config.music_motion && snap.playing, 0.58);
+                    self.disc_angle = (self.disc_angle + ctx.input(|i| i.stable_dt.min(0.06)) * speed * std::f32::consts::TAU / 16.) % std::f32::consts::TAU;
+                    let rotation = self.disc_angle;
+                    let mut disc = egui::Mesh::with_texture(tex.id());
+                    let c = cover_r.center();
+                    disc.vertices.push(egui::epaint::Vertex { pos: c, uv: pos2(0.5, 0.5), color: Color32::WHITE });
+                    for i in 0..=48 {
+                        let angle = std::f32::consts::TAU * i as f32 / 48.;
+                        disc.vertices.push(egui::epaint::Vertex {
+                            pos: c + egui::Vec2::angled(angle) * 17.,
+                            uv: pos2(0.5, 0.5) + egui::Vec2::angled(angle - rotation) * 0.5,
+                            color: Color32::WHITE,
+                        });
+                        if i > 0 { disc.add_triangle(0, i, i+1); }
+                    }
+                    full.painter().add(disc);
+                    full.painter().circle_filled(c, 3.5, t::TEXT_PRIMARY());
+                } else {
+                    egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), cover_r.size()))
+                        .corner_radius(10u8).paint_at(&full, cover_r);
+                }
             }
             _ => {
                 full.painter().rect_filled(cover_r, t::RADIUS_CTRL, t::SURFACE_2());
@@ -2051,13 +2119,14 @@ impl TimerApp {
 
         // Перемотка. Зона захвата 298×16 задевает низ кнопок справа, поэтому
         // регистрируется до них: там, где зоны пересекаются, клик забирают кнопки.
-        let track_l = full_rect.left() + 14.0;
-        let track_w = full_rect.width() - 28.0;
+        let pad = if snap.duration_secs >= 3600.0 { 68.0 } else { 50.0 };
+        let track_l = full_rect.left() + pad;
+        let track_w = full_rect.width() - 2.0 * pad;
         let frac_at = |x: f32| ((x - track_l) / track_w).clamp(0.0, 1.0);
         let can_seek = snap.can_seek && snap.progress.is_some() && snap.duration_secs > 0.0;
         let mut seek_hover = false;
         if can_seek {
-            let zone = Rect::from_min_size(pos2(track_l, full_rect.top() + 36.0), vec2(track_w, 16.0));
+            let zone = Rect::from_min_size(pos2(track_l, full_rect.top() + 46.0), vec2(track_w, 16.0));
             let resp = full.interact(zone, Id::new("music_seek"), Sense::click_and_drag());
             seek_hover = resp.hovered() || resp.dragged();
             if seek_hover {
@@ -2095,7 +2164,23 @@ impl TimerApp {
         let seeking = self.seek.drag.is_some();
 
         // Кнопки: назад 28×32, play 32×32, вперёд 28×32, зазор 2.
-        let right = full_rect.right() - 8.0;
+        let mut right = full_rect.right() - 14.0;
+        if self.config.music_sound_button {
+            let sound = Rect::from_center_size(pos2(right - 14.0, cy), vec2(28., 32.));
+            if kit::button(&full, sound, Id::new("music_sound"), Content::Icon { glyph: ph::SPEAKER_HIGH, size: 17., fill: false },
+                ButtonStyle::ghost(t::TEXT_PRIMARY(), 14), true).on_hover_text("Громкость и устройства").clicked() {
+                if self.sound.open {
+                    self.menu_open = self.sound.return_menu;
+                    self.sound.open = !self.menu_open;
+                } else {
+                    self.sound.show(self.menu_open);
+                    self.menu_open = true;
+                    self.cancel_hotkey_edit();
+                    self.accent_picker_open = false;
+                }
+            }
+            right -= 30.;
+        }
         let next_r = Rect::from_min_size(pos2(right - 28.0, cy - 16.0), vec2(28.0, 32.0));
         let play_r = Rect::from_min_size(pos2(next_r.left() - 2.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
         let prev_r = Rect::from_min_size(pos2(play_r.left() - 2.0 - 28.0, cy - 16.0), vec2(28.0, 32.0));
@@ -2109,7 +2194,7 @@ impl TimerApp {
             static_icon(&full, prev_r, ph::SKIP_BACK, 16.0, true, t::TEXT_DISABLED());
         }
         if snap.can_toggle {
-            let style = if snap.playing { ButtonStyle::accent(accent, t::RADIUS_CTRL) } else { ButtonStyle::secondary_bright(t::RADIUS_CTRL) };
+            let style = ButtonStyle::solid(if t::is_light() { Color32::from_rgb(22,79,77) } else { Color32::WHITE }, 16);
             let glyph = if snap.playing { ph::PAUSE } else { ph::PLAY };
             if kit::button(&full, play_r, Id::new("m_play"), Content::Icon { glyph, size: 16.0, fill: true }, style, true).clicked() {
                 command = Some(MediaCmd::TogglePlayPause);
@@ -2244,22 +2329,29 @@ impl TimerApp {
             );
             let grab_t = ctx.animate_bool_with_time(Id::new("seek_grab"), seeking, t::ANIM_SEEK_GRAB);
             let bar_h = 2.0 + 2.0 * hover_t;
-            let bottom = full_rect.bottom() - 4.0;
+            let bottom = full_rect.top() + 54.0 + bar_h / 2.0;
+            let ink = if t::is_light() { Color32::from_rgb(23,89,81) } else { Color32::WHITE };
+            let elapsed = fmt_track_time(shown as f64 * snap.duration_secs);
+            let duration = fmt_track_time(snap.duration_secs);
+            for (x, label) in [(track_l - (pad - 12.)/2., elapsed), (track_l + track_w + (pad - 12.)/2., duration)] {
+                kit::text(&full, pos2(x, full_rect.top()+54.), Align2::CENTER_CENTER, &label, t::mono(9.5), ink);
+            }
             let track = Rect::from_min_max(pos2(track_l, bottom - bar_h), pos2(track_l + track_w, bottom));
             let radius: u8 = if bar_h > 3.0 { 2 } else { 1 };
             full.painter().rect_filled(track, radius, t::LINE());
             let fill_r = Rect::from_min_max(track.min, pos2(track_l + track_w * shown.clamp(0.0, 1.0), bottom));
-            full.painter().rect_filled(fill_r, radius, if snap.playing { accent } else { t::TEXT_TERTIARY() });
-            let knob_d = 8.0 * hover_t + 2.0 * grab_t;
+            full.painter().rect_filled(fill_r, radius, if snap.playing { ink } else { t::TEXT_TERTIARY() });
+            let knob_d = if can_seek { 7. + 2.0 * hover_t + 2.0 * grab_t } else { 0. };
             if knob_d > 0.5 {
-                let center = pos2(track_l + track_w * shown.clamp(0.0, 1.0), full_rect.top() + 50.0);
-                full.painter().circle_filled(center, knob_d / 2.0, t::KNOB());
+                let center = pos2(track_l + track_w * shown.clamp(0.0, 1.0), full_rect.top() + 54.0);
+                full.painter().circle_filled(center, knob_d / 2.0, ink);
             }
         }
     }
 
     fn send_seek(&mut self, fraction: f32, duration_secs: f64) {
         self.media.send(MediaCmd::Seek(fraction as f64 * duration_secs));
+        self.music_glow.reset();
         self.seek.pending = Some((fraction, Instant::now()));
         self.seek.label_fraction = fraction;
         self.seek.label_until = Some(Instant::now() + Duration::from_secs_f32(t::SEEK_LABEL_HOLD));
@@ -2799,7 +2891,11 @@ impl TimerApp {
         let expanded = self.notes_expanded == Some(id) || open_part;
         let painter = ui.painter().clone();
         let stroke = if expanded { t::tint(accent, 0x55) } else { Color32::TRANSPARENT };
-        painter.rect(row, t::RADIUS_CTRL, t::SURFACE_1(), Stroke::new(1.0, stroke), StrokeKind::Inside);
+        if t::is_light() && !expanded {
+            painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, t::LINE()));
+        } else {
+            painter.rect(row, 12u8, t::SURFACE_1(), Stroke::new(1.0, stroke), StrokeKind::Inside);
+        }
 
         let head = Rect::from_min_size(row.min, vec2(row.width(), 36.0));
         // Клик по строке раскрывает её. Регистрируется до галочки, чтобы та забирала свой клик.
@@ -3101,15 +3197,26 @@ impl TimerApp {
 
     fn draw_menu(&mut self, ui: &mut Ui, rect: Rect, accent: Color32) {
         kit::paint_block(ui.painter(), rect, t::BLOCK_STROKE());
+        if self.sound.open {
+            let session = self.media.snapshot();
+            let source = session.as_ref().map(|s| (s.source_id.as_str(), s.source.as_str()));
+            if self.sound.draw(ui, rect, accent, source) {
+                self.menu_open = self.sound.return_menu;
+                self.sound.open = !self.menu_open;
+            }
+            return;
+        }
 
         // Переключатель вкладок: трек 326×36, четыре вкладки по 78,5 px,
         // подложка активной вкладки едет по x с шагом 80,5.
         let track = Rect::from_min_size(rect.min + vec2(t::BLOCK_PAD, t::BLOCK_PAD), vec2(rect.width() - 2.0 * t::BLOCK_PAD, 36.0));
-        ui.painter().rect_filled(track, t::RADIUS_BTN_LG, t::SURFACE_SUNKEN());
+        if t::is_light() {
+            ui.painter().line_segment([track.left_bottom(), track.right_bottom()], Stroke::new(1.0, t::LINE()));
+        } else { ui.painter().rect_filled(track, 13u8, t::SURFACE_SUNKEN()); }
         let tab_w = (track.width() - 6.0 - 6.0) / 4.0;
         let slide = ui.ctx().animate_value_with_time(Id::new("tab_slide"), self.tab.index() as f32, t::ANIM_TAB);
         let pill = Rect::from_min_size(pos2(track.left() + 3.0 + slide * (tab_w + 2.0), track.top() + 3.0), vec2(tab_w, 30.0));
-        ui.painter().rect_filled(pill, t::RADIUS_CTRL, t::SURFACE_3());
+        ui.painter().rect_filled(pill, 10u8, if t::is_light() { accent } else { t::SURFACE_3() });
         let tabs = [
             (Tab::Timers, "Таймеры", ph::HOURGLASS_MEDIUM),
             (Tab::Calendar, "История", ph::CALENDAR_BLANK),
@@ -3124,10 +3231,10 @@ impl TimerApp {
             }
             let it = kit::interaction(ui, &resp, true);
             let active = self.tab == tab;
-            let color = if active { t::TEXT_PRIMARY() } else { kit::lerp(t::TEXT_SECONDARY(), t::TEXT_PRIMARY(), it.hover) };
+            let color = if active && t::is_light() { t::on_accent(accent) } else if active { t::TEXT_PRIMARY() } else { kit::lerp(t::TEXT_SECONDARY(), t::TEXT_PRIMARY(), it.hover) };
             // v2: иконка 14 и подпись 12, зазор 5.
             let ig = kit::galley(ui, glyph, t::icon(14.0, false), color);
-            let tg = kit::galley(ui, label, t::medium(12.0), color);
+            let tg = kit::galley(ui, label, t::medium(11.0), color);
             let total = ig.size().x + 5.0 + tg.size().x;
             let x0 = r.center().x - total / 2.0;
             let ix = ig.size().x;
@@ -3185,6 +3292,9 @@ impl TimerApp {
         y += 36.0 + 8.0;
 
         // Поля Ч / М / С: 3 × 100.67×52, разделитель «:» шириной 12.
+        if t::is_light() {
+            ui.painter().rect_filled(Rect::from_min_size(pos2(left, y), vec2(w, 52.0)), 17u8, t::SURFACE_2());
+        }
         let field_w = (w - 24.0) / 3.0;
         let fields: [(&str, u64); 3] = [("ч", 99), ("мин", 59), ("сек", 59)];
         for (i, (unit, max)) in fields.into_iter().enumerate() {
@@ -3192,7 +3302,7 @@ impl TimerApp {
             let r = Rect::from_min_size(pos2(x, y), vec2(field_w, 52.0));
             let value = match i { 0 => &mut self.new_h, 1 => &mut self.new_m, _ => &mut self.new_s };
             kit::hms_field(ui, r, Id::new(("hms", i)), value, max, unit, accent);
-            if i < 2 {
+            if t::is_light() && i < 2 {
                 kit::text(ui, pos2(r.right() + 6.0, r.center().y), Align2::CENTER_CENTER, ":", t::mono(18.0), t::TEXT_DISABLED());
             }
         }
@@ -3200,11 +3310,11 @@ impl TimerApp {
 
         // Пресеты: клик сразу создаёт и запускает таймер.
         let chip_w = (w - 18.0) / 4.0;
-        for (i, (mins, name)) in PRESETS.into_iter().enumerate() {
+        for (i, seconds) in self.config.quick_seconds.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(left + i as f32 * (chip_w + 6.0), y), vec2(chip_w, 28.0));
-            let label = format!("{} мин", mins);
+            let label = crate::presets::label(seconds);
             if kit::button(ui, r, Id::new(("preset", i)), Content::Text { label: &label, font: t::regular(12.0) }, ButtonStyle::chip(), true).clicked() {
-                self.add_timer(name.to_string(), TimerMode::Timer(Duration::from_secs(mins * 60)), true);
+                self.add_timer(crate::presets::name(i, seconds), TimerMode::Timer(Duration::from_secs(seconds)), true);
             }
         }
         y += 28.0 + 8.0;
@@ -3217,7 +3327,7 @@ impl TimerApp {
         let add = kit::button(
             ui, add_r, Id::new("add_timer"),
             Content::IconText { glyph: ph::PLUS, size: 16.0, fill: false, label: "Таймер", font: t::medium(13.0), gap: 6.0 },
-            ButtonStyle::accent_outline(accent, t::RADIUS_CTRL), total_secs > 0,
+            ButtonStyle::solid(accent, if t::is_light() { 18 } else { 12 }), total_secs > 0,
         );
         if total_secs == 0 {
             add.on_hover_text("Задайте ненулевое время");
@@ -3228,7 +3338,7 @@ impl TimerApp {
         if kit::button(
             ui, sw_r, Id::new("add_stopwatch"),
             Content::IconText { glyph: ph::PLUS, size: 16.0, fill: false, label: "Секундомер", font: t::medium(13.0), gap: 6.0 },
-            ButtonStyle::secondary_bright(t::RADIUS_CTRL), true,
+            ButtonStyle::secondary_bright(if t::is_light() { 18 } else { 12 }), true,
         ).clicked() {
             let name = if self.new_name.is_empty() { "Секундомер".into() } else { self.new_name.clone() };
             self.add_timer(name, TimerMode::Stopwatch, false);
@@ -3300,7 +3410,7 @@ impl TimerApp {
         }).collect();
         self.row_born.retain(|_, at| at.elapsed().as_secs_f32() < t::ANIM_ROW_ADD);
 
-        let content_h: f32 = rows.iter().map(|r| (44.0 + 4.0) * r.height).sum();
+        let content_h: f32 = rows.iter().map(|r| (58.0 + 6.0) * r.height).sum();
         let overflow = content_h > list_rect.height() + 0.5;
         let mut actions: Vec<RowAction> = Vec::new();
         let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list_rect).id_salt("timers_list"));
@@ -3312,17 +3422,21 @@ impl TimerApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let row_w = ui.available_width() - if overflow { 7.0 } else { 0.0 };
                 for r in &rows {
-                    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), (44.0 + 4.0) * r.height), Sense::hover());
-                    let h = 44.0 * r.height;
+                    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), (58.0 + 6.0) * r.height), Sense::hover());
+                    let h = 58.0 * r.height;
                     if h < 0.5 {
                         continue;
                     }
-                    let full = Rect::from_min_size(slot.min, vec2(row_w, 44.0));
+                    let full = Rect::from_min_size(slot.min, vec2(row_w, 58.0));
                     let mut row_ui = ui.new_child(UiBuilder::new().max_rect(full).id_salt(("row", r.id)));
                     row_ui.multiply_opacity(r.alpha);
                     row_ui.set_clip_rect(Rect::from_min_size(slot.min, vec2(row_w, h)).intersect(ui.clip_rect()));
                     let painter = row_ui.painter().clone();
-                    painter.rect_filled(full, t::RADIUS_CTRL, t::SURFACE_1());
+                    if t::is_light() && !r.pinned {
+                        painter.line_segment([full.left_bottom(), full.right_bottom()], Stroke::new(1.0, t::LINE()));
+                    } else {
+                        painter.rect(full, 12u8, t::SURFACE_1(), Stroke::new(1.0, if r.pinned { t::tint(accent, 140) } else { t::LINE() }), StrokeKind::Inside);
+                    }
                     let cy = full.center().y;
                     let enabled = !r.dying;
 
@@ -3360,11 +3474,11 @@ impl TimerApp {
 
                     let tx = pin_r.right() + 4.0;
                     let tw = play_r.left() - 4.0 - tx;
-                    let top = full.top() + 4.0;
+                    let top = full.top() + 8.0;
                     static_icon(&row_ui, Rect::from_center_size(pos2(tx + 5.5, top + 8.0), vec2(11.0, 16.0)),
                         if r.stopwatch { ph::TIMER } else { ph::HOURGLASS_MEDIUM }, 11.0, false, t::TEXT_SECONDARY());
                     kit::text_trunc(&row_ui, pos2(tx + 15.0, top + 8.0), Align2::LEFT_CENTER, &r.name, t::regular(12.0), t::TEXT_SECONDARY(), tw - 15.0);
-                    kit::text(&row_ui, pos2(tx, top + 16.0 + 10.0), Align2::LEFT_CENTER, &r.time, t::mono_medium(15.0),
+                    kit::text(&row_ui, pos2(tx, top + 31.0), Align2::LEFT_CENTER, &r.time, if t::is_light() { t::medium(20.0) } else { t::mono_medium(18.0) },
                         if r.finished { t::DANGER() } else { t::TEXT_PRIMARY() });
                 }
             });
@@ -3383,6 +3497,7 @@ impl TimerApp {
     }
 
     fn draw_history_tab(&mut self, ui: &mut Ui, area: Rect, accent: Color32) {
+        let area = area.shrink2(vec2(7., 0.));
         let left = area.left();
         let w = area.width();
         let mut y = area.top();
@@ -3397,13 +3512,16 @@ impl TimerApp {
         let prev_r = next_r.translate(vec2(-32.0, 0.0));
         if kit::button(ui, prev_r, Id::new("cal_prev"), Content::Icon { glyph: ph::CARET_LEFT, size: 16.0, fill: false }, ButtonStyle::ghost(t::TEXT_SECONDARY(), t::RADIUS_CTRL), true).clicked() {
             self.cal_month = shift_month(month, -1);
+            self.selected_date = if self.cal_month == today.with_day(1).unwrap_or(today) { today } else { self.cal_month };
         }
         if kit::button(ui, next_r, Id::new("cal_next"), Content::Icon { glyph: ph::CARET_RIGHT, size: 16.0, fill: false }, ButtonStyle::ghost(t::TEXT_SECONDARY(), t::RADIUS_CTRL), true).clicked() {
             self.cal_month = shift_month(month, 1);
+            self.selected_date = if self.cal_month == today.with_day(1).unwrap_or(today) { today } else { self.cal_month };
         }
-        y += 28.0 + 8.0;
+        y += 32.0;
 
-        // Дни недели и сетка: ячейки 44×30, зазор 3.
+        // Дни недели и сетка: компактная сетка с метками записей.
+        let month = self.cal_month;
         let cell_w = (w - 18.0) / 7.0;
         for (i, d) in WEEKDAYS.iter().enumerate() {
             kit::text(ui, pos2(left + i as f32 * (cell_w + 3.0) + cell_w / 2.0, y + 10.0), Align2::CENTER_CENTER, d, t::regular(11.0), t::TEXT_TERTIARY());
@@ -3424,7 +3542,7 @@ impl TimerApp {
             let Some(date) = date else { continue };
             let col = (i % 7) as f32;
             let row = (i / 7) as f32;
-            let r = Rect::from_min_size(pos2(left + col * (cell_w + 3.0), y + row * 33.0), vec2(cell_w, 30.0));
+            let r = Rect::from_min_size(pos2(left + col * (cell_w + 3.0), y + row * 28.0), vec2(cell_w, 26.0));
             let resp = ui.interact(r, Id::new(("day", date.num_days_from_ce())), Sense::click());
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3445,13 +3563,13 @@ impl TimerApp {
             let font = if selected || is_today { t::medium(13.0) } else { t::regular(13.0) };
             kit::text(ui, pos2(r.center().x, r.center().y - 2.0), Align2::CENTER_CENTER, &day_num.to_string(), font, color);
             if has_data {
-                ui.painter().circle_filled(pos2(r.center().x, r.bottom() - 6.0), 2.0, if selected { on_accent } else { accent });
+                ui.painter().circle_filled(pos2(r.center().x, r.bottom() - 4.0), 1.6, if selected { on_accent } else { accent });
             }
             if resp.clicked() {
                 self.selected_date = date;
             }
         }
-        y += rows as f32 * 33.0 - 3.0 + 12.0;
+        y += rows as f32 * 28.0 + 8.0;
 
         // Итоги за день и за месяц.
         let day_total: u64 = self.state.history.iter()
@@ -3611,6 +3729,7 @@ impl TimerApp {
     }
 
     fn draw_system_tab(&mut self, ui: &mut Ui, area: Rect, accent: Color32) {
+        let area = area.shrink2(vec2(7.,0.));
         let ctx = ui.ctx().clone();
         // Конфликт с системой держится 2,5 с, затем поле возвращается к прежнему значению.
         if let Some(HotkeyEdit::SystemConflict { since, .. }) = &self.hotkey_edit {
@@ -3637,16 +3756,24 @@ impl TimerApp {
             .collect();
 
         // Горячие клавиши (32 + 30 × 8 + подсказки + 4 + 28) · 12 · Голос · 12 · Трей (14 + 4 + 32 × 2) · 12 · Данные (14 + 4 + 32).
-        let total_h = 32.0 + msg_h.iter().map(|h| 30.0 + h).sum::<f32>() + 4.0 + 28.0 + 12.0 + VOICE_GROUP_H + 12.0 + 82.0 + 12.0 + 50.0;
+        let total_h = 44.0 + 32.0 + msg_h.iter().map(|h| 30.0 + h).sum::<f32>() + 4.0 + 28.0 + 12.0 + VOICE_GROUP_H + 12.0 + 82.0 + 12.0 + 50.0;
         let mut save = false;
         let mut list = ui.new_child(UiBuilder::new().max_rect(area).id_salt("system_tab"));
         egui::ScrollArea::vertical()
             .id_salt("sys_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .auto_shrink([false, false])
             .max_height(area.height())
             .show(&mut list, |ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), total_h), Sense::hover());
-                save |= self.draw_system_content(ui, rect, accent, &msg_h);
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 14., total_h), Sense::hover());
+                let audio = Rect::from_min_size(rect.min, vec2(rect.width(), 36.));
+                if kit::button(ui, audio, Id::new("system_audio"), Content::IconText {
+                    glyph: ph::HEADPHONES, size: 17., fill: false, label: "Звук · вход и выход", font: t::medium(13.), gap: 8.
+                }, ButtonStyle::secondary_bright(12), true).clicked() {
+                    self.cancel_hotkey_edit();
+                    self.sound.show(true);
+                }
+                save |= self.draw_system_content(ui, Rect::from_min_max(rect.min+vec2(0.,44.),rect.max), accent, &msg_h);
             });
         if save {
             self.save_to_disk();
@@ -4059,6 +4186,24 @@ impl TimerApp {
     }
 
     fn draw_options_tab(&mut self, ui: &mut Ui, area: Rect, accent: Color32) {
+        let area = area.shrink2(vec2(7.,0.));
+        // Фиксированная высота меню короче содержимого опций: прокручиваем
+        // его внутри вкладки, чтобы нижние переключатели не обрезались.
+        let mut content = ui.new_child(UiBuilder::new().max_rect(area).id_salt("options_scroll"));
+        content.set_clip_rect(content.clip_rect().intersect(area));
+        egui::ScrollArea::vertical()
+            .id_salt("options_scroll_area")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .auto_shrink([false, false])
+            .max_height(area.height())
+            .show(&mut content, |ui| {
+                let mut inner = ui.available_rect_before_wrap();
+                inner.max.x -= 14.;
+                self.draw_options_content(ui, inner, accent);
+            });
+    }
+
+    fn draw_options_content(&mut self, ui: &mut Ui, area: Rect, accent: Color32) {
         let ctx = ui.ctx().clone();
         let left = area.left();
         let w = area.width();
@@ -4068,59 +4213,91 @@ impl TimerApp {
         // АКЦЕНТ: 8 готовых цветов + свой цвет.
         kit::overline(ui, pos2(left, y + 7.0), "Оформление");
         y += 14.0 + 8.0;
-        let current = self.config.primary_color;
-        let custom_active = !t::SWATCHES.contains(&current);
-        let mut picked = None;
-        for (i, rgb) in t::SWATCHES.iter().enumerate() {
-            let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-            let center = pos2(left + 2.0 + 12.0 + i as f32 * 34.0, y + 12.0);
-            let r = Rect::from_center_size(center, vec2(24.0, 24.0));
-            let resp = ui.interact(r, Id::new(("swatch", i)), Sense::click());
-            if resp.hovered() {
-                ctx.set_cursor_icon(CursorIcon::PointingHand);
-            }
-            ui.painter().circle_filled(center, 12.0, c);
-            if *rgb == current {
-                // Кольцо: 2 px фона, затем 2 px цвета.
-                ui.painter().circle_stroke(center, 15.0, Stroke::new(2.0, c));
-            }
-            if resp.clicked() {
-                picked = Some(*rgb);
-            }
-        }
-        // Свой цвет — кнопка с палитрой, открывает пипетку.
-        let custom_center = pos2(left + 2.0 + 12.0 + 8.0 * 34.0, y + 12.0);
-        let custom_r = Rect::from_center_size(custom_center, vec2(24.0, 24.0));
-        let custom_resp = ui.interact(custom_r, Id::new("swatch_custom"), Sense::click()).on_hover_text("Свой цвет");
-        if custom_resp.hovered() {
-            ctx.set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if custom_active {
-            ui.painter().circle_filled(custom_center, 12.0, accent);
-            ui.painter().circle_stroke(custom_center, 15.0, Stroke::new(2.0, accent));
-        } else {
-            ui.painter().circle_filled(custom_center, 12.0, t::SURFACE_2());
-            static_icon(ui, custom_r, ph::PALETTE, 14.0, false, t::TEXT_SECONDARY());
-        }
-        if custom_resp.clicked() {
-            self.accent_picker_open = !self.accent_picker_open;
-        }
-        if let Some(rgb) = picked {
-            self.config.primary_color = rgb;
-            t::apply_style(&ctx, accent_of(&self.config));
-            self.accent_picker_open = false;
-            save = true;
-        }
-        let swatch_bottom = y + 24.0;
-        y += 24.0 + 8.0;
-
         let theme_r = Rect::from_min_size(pos2(left, y), vec2(w, 32.0));
         if kit::toggle_row(ui, theme_r, Id::new("toggle_light"), "Светлая тема", 0.0, &mut self.config.light_theme, accent, true) {
             t::set_light(self.config.light_theme);
-            t::apply_style(&ctx, accent);
+            t::apply_style(&ctx, accent_of(&self.config));
             save = true;
         }
-        y += 32.0 + 12.0;
+        y += 32.0;
+
+        let palette_id = Id::new("accent_palette_open");
+        let mut expanded = ctx.data(|d| d.get_temp::<bool>(palette_id).unwrap_or(false));
+        let row = Rect::from_min_size(pos2(left, y), vec2(w, 34.));
+        let response = ui.interact(row, palette_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if response.clicked() {
+            expanded = !expanded;
+            ctx.data_mut(|d| d.insert_temp(palette_id, expanded));
+            self.accent_picker_open = false;
+        }
+        kit::text(ui, row.left_center(), Align2::LEFT_CENTER, "Цвет акцента", t::regular(13.), t::TEXT_PRIMARY());
+        ui.painter().circle_filled(row.right_center() - vec2(30., 0.), 9., accent);
+        static_icon(ui, Rect::from_center_size(row.right_center() - vec2(8., 0.), vec2(16., 16.)),
+            if expanded { ph::CARET_UP } else { ph::CARET_DOWN }, 14., false, t::TEXT_SECONDARY());
+        y += 40.;
+        let custom_r;
+        let swatch_bottom;
+        if expanded {
+            let current = self.config.primary_color;
+            let custom_active = !self.config.automatic_accent && !t::SWATCHES.contains(&current);
+            let mut picked = None;
+            for (i, rgb) in t::SWATCHES.iter().enumerate() {
+                let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                let center = pos2(left + 16.0 + i as f32 * ((w - 32.) / 8.), y + 12.0);
+                let r = Rect::from_center_size(center, vec2(24.0, 24.0));
+                let resp = ui.interact(r, Id::new(("swatch", i)), Sense::click());
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().circle_filled(center, 12.0, c);
+                if !self.config.automatic_accent && *rgb == current {
+                    // Кольцо: 2 px фона, затем 2 px цвета.
+                    ui.painter().circle_stroke(center, 15.0, Stroke::new(2.0, c));
+                }
+                if resp.clicked() {
+                    picked = Some(*rgb);
+                }
+            }
+            // Свой цвет — кнопка с палитрой, открывает пипетку.
+            let custom_center = pos2(left + 16.0 + 8.0 * ((w - 32.) / 8.), y + 12.0);
+            custom_r = Rect::from_center_size(custom_center, vec2(24.0, 24.0));
+            let custom_resp = ui.interact(custom_r, Id::new("swatch_custom"), Sense::click()).on_hover_text("Свой цвет");
+            if custom_resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if custom_active {
+                ui.painter().circle_filled(custom_center, 12.0, accent);
+                ui.painter().circle_stroke(custom_center, 15.0, Stroke::new(2.0, accent));
+            } else {
+                ui.painter().circle_filled(custom_center, 12.0, t::SURFACE_2());
+                static_icon(ui, custom_r, ph::PALETTE, 14.0, false, t::TEXT_SECONDARY());
+            }
+            if custom_resp.clicked() {
+                self.accent_picker_open = !self.accent_picker_open;
+            }
+            if let Some(rgb) = picked {
+                self.config.automatic_accent = false;
+                self.config.primary_color = rgb;
+                t::apply_style(&ctx, accent_of(&self.config));
+                self.accent_picker_open = false;
+                save = true;
+            }
+            swatch_bottom = y + 24.0;
+            y += 24.0 + 8.0;
+
+            let auto_r = Rect::from_min_size(pos2(left, y), vec2(w, 32.0));
+            if kit::toggle_row(ui, auto_r, Id::new("automatic_accent"), "Акцент по теме", 0.0, &mut self.config.automatic_accent, accent, true) {
+                self.accent_picker_open = false;
+                t::apply_style(&ctx, accent_of(&self.config));
+                save = true;
+            }
+            y += 32.0;
+        } else {
+            custom_r = Rect::NOTHING;
+            swatch_bottom = y;
+            self.accent_picker_open = false;
+        }
+        y += 10.;
 
         // БУДИЛЬНИК: громкость и звук.
         kit::overline(ui, pos2(left, y + 7.0), "Будильник");
@@ -4208,11 +4385,14 @@ impl TimerApp {
         y += 32.0;
 
         let music_on = self.config.music_enabled;
-        let rows: [(&str, f32, bool); 4] = [
+        let rows: [(&str, f32, bool); 7] = [
             ("Плашка «Сейчас играет»", 0.0, true),
             ("Скрывать, когда ничего не играет", 12.0, music_on),
             ("Пауза музыки при будильнике", 12.0, music_on),
             ("Продолжать со стартом фокуса", 12.0, music_on),
+            ("Подсветка в ритм музыки · бета", 12.0, music_on),
+            ("Кнопка звука на плеере", 12.0, music_on),
+            ("Плавная анимация плеера", 12.0, music_on),
         ];
         for (i, (label, indent, enabled)) in rows.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(left, y), vec2(w, 32.0));
@@ -4220,14 +4400,21 @@ impl TimerApp {
                 0 => &mut self.config.music_enabled,
                 1 => &mut self.config.music_hide_idle,
                 2 => &mut self.config.music_pause_on_alarm,
-                _ => &mut self.config.music_resume_on_focus,
+                3 => &mut self.config.music_resume_on_focus,
+                4 => &mut self.config.music_glow,
+                5 => &mut self.config.music_sound_button,
+                _ => &mut self.config.music_motion,
             };
             if kit::toggle_row(ui, r, Id::new(("toggle", i + 1)), label, indent, value, accent, enabled) {
                 save = true;
             }
             y += 32.0;
         }
-        let _ = y;
+        let before = self.config.quick_seconds;
+        y += 14.;
+        y += crate::presets::draw(ui, Rect::from_min_size(pos2(left, y), vec2(w, 200.)), accent, &mut self.config.quick_seconds);
+        save |= before != self.config.quick_seconds;
+        ui.expand_to_include_rect(Rect::from_min_max(area.min, pos2(area.right(), y)));
 
         // Пипетка своего цвета — поверх содержимого, под рядом свотчей.
         if self.accent_picker_open {
@@ -4241,6 +4428,7 @@ impl TimerApp {
                     }).inner
                 });
             if area_resp.inner {
+                self.config.automatic_accent = false;
                 self.config.primary_color = [color.r(), color.g(), color.b()];
                 t::apply_style(&ctx, color);
             }
@@ -4278,7 +4466,16 @@ impl eframe::App for TimerApp {
         }
 
         // --- ЛОГИКА ТАЙМЕРОВ ---
-        let _ = self.music_mode(); // свежий снимок музыки — для паузы при будильнике
+        let music_full = matches!(self.music_mode(), MusicMode::Full);
+        // После закрытия плеера music_last может хранить предыдущий трек.
+        if self.glow_preview.is_some_and(|start| start.elapsed() >= Duration::from_secs(25)) {
+            self.glow_preview = None;
+        }
+        let glow_active = self.config.music_glow && self.glow_preview.is_none()
+            && self.widget_visible
+            && self.config.music_enabled
+            && music_full;
+        self.music_glow.sync(ctx, glow_active, if music_full && self.widget_visible { self.music_last.as_ref() } else { None });
         self.tick_timers(ctx);
         self.finish_dying_rows();
         if let Some(id) = self.ringing {
@@ -4378,6 +4575,7 @@ impl eframe::App for TimerApp {
         let slot_above = -(gap + music_h);
         let music_home = if self.config.music_above { slot_above } else { slot_below };
 
+        if !menu_present { self.sound.open = false; }
         let just_opened = self.menu_open && !self.prev_menu_open;
         if just_opened {
             let music_below_part = if music_present && !self.config.music_above { gap + slot_h } else { 0.0 };
@@ -4474,6 +4672,22 @@ impl eframe::App for TimerApp {
         // --- ГЕОМЕТРИЯ ---
         // Окно сразу получает полную высоту стопки (лишнее — прозрачное),
         // а блоки появляются внутри него анимацией. Закрытие — наоборот.
+        if let Some((zone, start, anchor)) = self.touch_drag {
+            if zone == Id::new("notes_drag") && !notes_present {
+                self.touch_drag = None;
+            } else if !ctx.input(|i| i.any_touches()) {
+                // Последнее перемещение и отпускание могут попасть в один кадр.
+                let ended = ctx.input(|i| i.events.iter().any(|e| matches!(e,
+                    egui::Event::Touch { phase: egui::TouchPhase::End, .. })));
+                if ended {
+                    if let Some(now) = cursor_px() {
+                        self.anchor_px = Some(anchor + (now - start));
+                        self.drag_anchor_updated = true;
+                    }
+                }
+                self.touch_drag = None;
+            }
+        }
         self.sync_geometry(&ctx, stack_h, above_ext, left_ext, right_ext);
         if self.hold_until_placed {
             if self.geometry_pending.is_some() {
@@ -4490,8 +4704,15 @@ impl eframe::App for TimerApp {
         let widget_rect = Rect::from_min_size(pos2(x, widget_top), vec2(t::WINDOW_W, t::WIDGET_H));
         // Блоки центрируются по виджету: плашка уже него, меню — во всю ширину.
         let center_x = x + t::WINDOW_W / 2.0;
-        let music_rect = music_present
-            .then(|| Rect::from_min_size(pos2(center_x - t::MUSIC_W / 2.0, widget_top + music_y), vec2(t::MUSIC_W, music_h)));
+        let music_rect = music_present.then(|| {
+            let center = pos2(center_x, widget_top + music_y + music_h / 2.0);
+            let hovered = ui.rect_contains_pointer(Rect::from_center_size(center, vec2(self.music_width, music_h)));
+            if !ctx.input(|i| i.pointer.any_down()) && self.seek.drag.is_none() {
+                let k = ctx.animate_bool_with_time(Id::new("music_wide"), hovered && music_h > t::MUSIC_MINI_H, 0.34);
+                self.music_width = t::MUSIC_W + (t::WINDOW_W - t::MUSIC_W) * ease_out(k);
+            }
+            Rect::from_center_size(center, vec2(self.music_width, music_h))
+        });
         let menu_rect = menu_present.then(|| Rect::from_min_size(pos2(x, widget_top + menu_y), vec2(t::WINDOW_W, t::MENU_H)));
 
         {
@@ -4504,7 +4725,7 @@ impl eframe::App for TimerApp {
             // Открытие: alpha 0 → 1 и сдвиг 8 → 0 от виджета.
             let e = ease_out(notes_raw);
             let toward_widget = if self.notes_right { -1.0 } else { 1.0 };
-            let r = r.translate(vec2(toward_widget * 8.0 * (1.0 - e), 0.0));
+            let r = r.translate(vec2(toward_widget * 15.0 * (1.0 - e), 0.0));
             let mut nui = ui.new_child(UiBuilder::new().max_rect(r).id_salt("notes"));
             nui.multiply_opacity(e);
             self.draw_notes(&mut nui, r, accent);
@@ -4513,7 +4734,7 @@ impl eframe::App for TimerApp {
             // Открытие меню: alpha 0 → 1 и сдвиг 8 → 0 от виджета.
             let e = ease_out(menu_raw);
             let toward_widget = if self.menu_up { 1.0 } else { -1.0 };
-            let r = r.translate(vec2(0.0, toward_widget * 8.0 * (1.0 - e)));
+            let r = r.translate(vec2(0.0, toward_widget * 15.0 * (1.0 - e)));
             let mut menu_ui = ui.new_child(UiBuilder::new().max_rect(r).id_salt("menu"));
             menu_ui.multiply_opacity(e);
             self.draw_menu(&mut menu_ui, r, accent);
@@ -4606,6 +4827,81 @@ impl eframe::App for TimerApp {
 mod tests {
     use super::*;
 
+    #[test]
+    fn theme_accent_and_existing_settings_survive_switch() {
+        let old: AppConfig = serde_json::from_str(r#"{"primary_color":[100,120,255]}"#).unwrap();
+        assert_eq!(accent_of(&old), Color32::from_rgb(100, 120, 255));
+        let mut cfg = AppConfig { light_theme: true, ..Default::default() };
+        assert_eq!(accent_of(&cfg), Color32::from_rgb(0, 110, 98));
+        assert!(cfg.music_sound_button && cfg.music_motion);
+        cfg.light_theme = false;
+        assert_eq!(accent_of(&cfg), Color32::from_rgb(210, 174, 255));
+        cfg.automatic_accent = false;
+        cfg.primary_color = [121, 142, 64];
+        cfg.light_theme = true;
+        let restored: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(accent_of(&restored), Color32::from_rgb(121, 142, 64));
+    }
+
+    #[test]
+    #[ignore = "Локальный прогон egui с инициализацией Windows, без окна и нажатий"]
+    fn render_studio_themes() {
+        let ctx = egui::Context::default();
+        let config = AppConfig {
+            data_path: Some(std::env::temp_dir().join(format!("timer-pro-ui-{}",std::process::id()))),
+            hotkeys_enabled: false, tray_enabled: false, voice_enabled: false,
+            ..Default::default()
+        };
+        let mut app = TimerApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()), config);
+        app.state.notes.push(Note::new("Проверить длинное название в списке заметок".into(),vec![]));
+        app.state.active_timers.push(TimerInstance::new("Таймер".into(), TimerMode::Timer(Duration::from_secs(1500))));
+        app.music_last = Some(Snapshot {
+            title: "Музыкальная композиция с длинным названием".into(),
+            artist: "Исполнитель".into(), source: "Плеер".into(), source_id: String::new(),
+            playing: true, can_prev: true, can_next: true, can_toggle: true, progress: Some(0.35),
+            duration_secs: 4500., can_seek: true, cover: Some(Arc::new(crate::media::Cover { key: 22, size: [2,2], rgba: vec![255;16] })),
+        });
+        app.update_cover_texture(&ctx);
+        app.notes_open=true;
+        app.menu_open=true;
+        for light in [false,true] {
+            app.config.light_theme=light;
+            t::set_light(light);
+            let accent=accent_of(&app.config);
+            t::apply_style(&ctx,accent);
+            for tab in [Tab::Timers,Tab::Calendar,Tab::Settings,Tab::System] {
+                app.tab=tab;
+                for above in [true,false] {
+                    app.config.music_above=above;
+                    let raw=egui::RawInput { screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(706.,698.))), ..Default::default() };
+                    let mut out=ctx.run_ui(raw,|ui|{
+                        let panel=|x,y,w,h|Rect::from_min_size(pos2(x,y),vec2(w,h));
+                        app.draw_notes(ui,panel(0.,0.,350.,698.),accent);
+                        app.draw_widget(ui,panel(356.,if above{88.}else{0.},350.,64.),accent);
+                        app.draw_music(ui,panel(368.,if above{0.}else{70.},326.,82.),accent);
+                        app.draw_menu(ui,panel(356.,158.,350.,540.),accent);
+                    });
+                    out.textures_delta.clear();
+                    let primitives=ctx.tessellate(out.shapes,out.pixels_per_point);
+                    assert!(!primitives.is_empty());
+                    for p in primitives {
+                        if let egui::epaint::Primitive::Mesh(m)=p.primitive {
+                            assert!(m.is_valid() && m.vertices.iter().all(|v|v.pos.is_finite()));
+                        }
+                    }
+                }
+            }
+        }
+        t::set_light(false);
+    }
+
+    #[test]
+    fn stale_outer_rect_after_touch_drag_keeps_latest_anchor() {
+        let mut updated = true;
+        assert!(touch_position_pending(false, &mut updated));
+        assert!(!touch_position_pending(false, &mut updated));
+        assert!(touch_position_pending(true, &mut updated));
+    }
     /// Повторяет арифметику сетки календаря. До правки здесь стоял .unwrap()
     /// и приложение падало на 31 апреля / 30 февраля.
     #[test]

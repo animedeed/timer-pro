@@ -68,6 +68,7 @@ mod tests {
         let json = "\u{feff}{\"music_above\": true, \"block_gap\": 9.0}";
         let config: AppConfig = serde_json::from_str(strip_bom(json)).expect("BOM не должен ломать разбор");
         assert!(config.music_above);
+        assert!(!config.music_glow);
         assert_eq!(config.block_gap, 9.0);
     }
 

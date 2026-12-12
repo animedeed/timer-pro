@@ -92,7 +92,7 @@ pub fn overline(ui: &Ui, left_center: Pos2, s: &str) {
 /// Парящий блок: заливка block.bg, обводка 1 px внутрь, радиус 14.
 /// Без тени: вокруг блоков должен быть виден рабочий стол, а не тёмный ореол.
 pub fn paint_block(painter: &Painter, rect: Rect, stroke: Color32) {
-    painter.rect(rect, t::RADIUS_BLOCK, t::BLOCK_BG(), Stroke::new(1.0, stroke), StrokeKind::Inside);
+    painter.rect(rect, t::block_radius(), t::BLOCK_BG(), Stroke::new(1.0, stroke), StrokeKind::Inside);
 }
 
 // ---------------------------------------------------------------- кнопки
@@ -154,6 +154,15 @@ impl ButtonStyle {
     }
 
     /// Активная кнопка: accent.tint + иконка акцентом. Нажатие: tint 3D → 52.
+    pub fn solid(accent: Color32, radius: u8) -> Self {
+        let color = t::on_accent(accent);
+        Self {
+            fill: accent, hover_fill: lerp(accent, color, 0.08),
+            press_fill: lerp(accent, color, 0.16), color, hover_color: color,
+            stroke: None, radius,
+        }
+    }
+
     pub fn accent(accent: Color32, radius: u8) -> Self {
         Self {
             fill: t::accent_tint(accent),
@@ -181,15 +190,7 @@ impl ButtonStyle {
 
     /// Пресет: обводка line, при наведении surface.2.
     pub fn chip() -> Self {
-        Self {
-            fill: Color32::TRANSPARENT,
-            hover_fill: t::SURFACE_2(),
-            press_fill: t::SURFACE_3(),
-            color: t::TEXT_SECONDARY(),
-            hover_color: t::TEXT_PRIMARY(),
-            stroke: Some(t::LINE()),
-            radius: t::RADIUS_CHIP,
-        }
+        Self { fill: t::SURFACE_2(), hover_fill: t::SURFACE_3(), ..Self::secondary(14) }
     }
 
     /// «Тихо»: красный оттенок, красный текст.
@@ -440,12 +441,12 @@ pub fn hms_field(ui: &Ui, rect: Rect, id: Id, value: &mut u64, max: u64, unit: &
     }
 
     let it = interaction(ui, &resp, true);
-    let stroke = if focused { accent } else { lerp(t::BLOCK_STROKE(), t::LINE(), it.hover) };
+    let stroke = if focused { accent } else if t::is_light() { Color32::TRANSPARENT } else { lerp(t::BLOCK_STROKE(), t::LINE(), it.hover) };
     let painter = ui.painter();
     painter.rect(rect, t::RADIUS_CTRL, t::SURFACE_2(), Stroke::new(1.0, stroke), StrokeKind::Inside);
-    let value_color = if focused { t::TEXT_PRIMARY() } else { t::TEXT_SECONDARY() };
+    let value_color = t::TEXT_PRIMARY();
     let top = rect.center().y - 19.0;
-    text(ui, Pos2::new(rect.center().x, top + 13.0), Align2::CENTER_CENTER, &format!("{:02}", value), t::mono_medium(22.0), value_color);
+    text(ui, Pos2::new(rect.center().x, top + 13.0), Align2::CENTER_CENTER, &format!("{:02}", value), if t::is_light() { t::medium(29.0) } else { t::mono_medium(22.0) }, value_color);
     text(ui, Pos2::new(rect.center().x, top + 32.0), Align2::CENTER_CENTER, unit, t::regular(10.0), t::TEXT_TERTIARY());
     changed
 }

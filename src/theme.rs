@@ -41,17 +41,17 @@ macro_rules! palette {
 }
 
 palette! {
-    BLOCK_BG = rgb(0x1C, 0x1E, 0x2B), rgb(0xFB, 0xFB, 0xFD);
+    BLOCK_BG = rgb(0x19, 0x19, 0x27), rgb(0xf9, 0xfa, 0xf5);
     BLOCK_STROKE = rgba(0xFF, 0xFF, 0xFF, 0x0F), rgba(0x00, 0x00, 0x00, 0x17);
-    SURFACE_1 = rgb(0x22, 0x24, 0x2F), rgb(0xF2, 0xF3, 0xF7);
-    SURFACE_2 = rgb(0x26, 0x29, 0x38), rgb(0xEA, 0xEC, 0xF2);
-    SURFACE_3 = rgb(0x2F, 0x33, 0x44), rgb(0xDF, 0xE2, 0xEA);
-    SURFACE_SUNKEN = rgb(0x16, 0x18, 0x24), rgb(0xE6, 0xE8, 0xEE);
+    SURFACE_1 = rgb(0x24, 0x24, 0x35), rgb(0xeb, 0xf0, 0xec);
+    SURFACE_2 = rgb(0x24, 0x24, 0x35), rgb(0xeb, 0xf0, 0xec);
+    SURFACE_3 = rgb(0x33, 0x32, 0x49), rgb(0xdc, 0xe7, 0xdf);
+    SURFACE_SUNKEN = rgb(0x20, 0x20, 0x30), rgb(0xed, 0xf2, 0xed);
     LINE = rgba(0xFF, 0xFF, 0xFF, 0x14), rgba(0x00, 0x00, 0x00, 0x14);
-    TEXT_PRIMARY = rgb(0xE9, 0xE9, 0xED), rgb(0x1B, 0x1D, 0x27);
-    TEXT_SECONDARY = rgb(0x93, 0x97, 0xAB), rgb(0x5A, 0x5F, 0x72);
-    TEXT_TERTIARY = rgb(0x6A, 0x6E, 0x80), rgb(0x86, 0x8B, 0x9C);
-    TEXT_DISABLED = rgb(0x46, 0x4A, 0x5A), rgb(0xB3, 0xB7, 0xC3);
+    TEXT_PRIMARY = rgb(0xf8, 0xf6, 0xff), rgb(0x15, 0x2e, 0x32);
+    TEXT_SECONDARY = rgb(0xb3, 0xb0, 0xc7), rgb(0x52, 0x69, 0x65);
+    TEXT_TERTIARY = rgb(0x98, 0x96, 0xae), rgb(0x5e, 0x74, 0x6f);
+    TEXT_DISABLED = rgb(0x74, 0x71, 0x8a), rgb(0x81, 0x94, 0x8e);
     KNOB = rgb(0xF5, 0xF6, 0xFA), rgb(0xFF, 0xFF, 0xFF);
     TOGGLE_OFF = rgb(0x3A, 0x3D, 0x4D), rgb(0xC5, 0xC9, 0xD3);
     DANGER = rgb(0xFF, 0x6B, 0x6B), rgb(0xE5, 0x48, 0x4D);
@@ -117,7 +117,7 @@ pub const WIDGET_H: f32 = 64.0;
 /// Плашка «Сейчас играет» чуть уже виджета и стоит по его центру: её края
 /// совпадают с внутренним отступом виджета (12 px) и с треком вкладок меню.
 pub const MUSIC_W: f32 = 326.0;
-pub const MUSIC_H: f32 = 56.0;
+pub const MUSIC_H: f32 = 82.0;
 pub const MUSIC_MINI_H: f32 = 32.0;
 /// v2: самая длинная вкладка, «Система», занимает 531 px.
 pub const MENU_H: f32 = 540.0;
@@ -136,7 +136,11 @@ pub const PAD_X: f32 = 0.0;
 pub const PAD_TOP: f32 = 0.0;
 pub const PAD_BOTTOM: f32 = 0.0;
 
-pub const RADIUS_BLOCK: u8 = 14;
+pub fn block_radius() -> u8 { if is_light() { 17 } else { 23 } }
+pub fn key_radius() -> u8 { if is_light() { 11 } else { 18 } }
+pub fn theme_accent(light: bool) -> [u8; 3] {
+    if light { [0, 110, 98] } else { [210, 174, 255] }
+}
 pub const RADIUS_BTN_LG: u8 = 10;
 pub const RADIUS_CTRL: u8 = 8;
 pub const RADIUS_CHIP: u8 = 6;
@@ -160,12 +164,12 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-pub const ANIM_MENU_OPEN: f32 = 0.20;
-pub const ANIM_MENU_CLOSE: f32 = 0.15;
+pub const ANIM_MENU_OPEN: f32 = 0.41;
+pub const ANIM_MENU_CLOSE: f32 = 0.21;
 pub const ANIM_MUSIC_SHOW: f32 = 0.20;
 pub const ANIM_MUSIC_HIDE: f32 = 0.15;
 pub const ANIM_MUSIC_RESIZE: f32 = 0.18;
-pub const ANIM_TAB: f32 = 0.15;
+pub const ANIM_TAB: f32 = 0.22;
 pub const ANIM_HOVER: f32 = 0.12;
 pub const ANIM_PRESS: f32 = 0.08;
 pub const ANIM_TOGGLE: f32 = 0.15;

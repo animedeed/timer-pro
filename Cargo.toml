@@ -1,6 +1,6 @@
 [package]
 name = "timer_pro"
-version = "0.3.4"
+version = "0.4.0"
 edition = "2021"
 
 [dependencies]
@@ -22,9 +22,19 @@ libloading = "0.8"    # Подгрузка libvosk.dll во время рабо�
 
 [target.'cfg(windows)'.dependencies]
 # Системные медиаконтролы Windows (SMTC) для плашки «Сейчас играет».
-windows = { version = "0.62", features = ["Media_Control", "Foundation", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Media_Control", "Foundation", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry", "UI_Notifications", "Data_Xml_Dom", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Threading", "Win32_Devices_FunctionDiscovery"] }
 # Хэндл окна — чтобы убрать системную рамку Windows 11 вокруг прозрачного окна.
 raw-window-handle = "0.6"
 
+pulseweave = "=0.1.0"
+wasapi = "=0.28.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+rustfft = "6.4.1"
+
 [build-dependencies]
 winres = "0.1.12"
+
+[patch.crates-io]
+# В eframe 0.36.2 отказ привязки OpenGL в процессе работы вызывает panic.
+eframe = { path = "vendor/eframe" }

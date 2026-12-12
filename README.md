@@ -18,15 +18,24 @@
 &nbsp;
 [![Без установки](https://img.shields.io/badge/%D0%91%D0%B5%D0%B7_%D1%83%D1%81%D1%82%D0%B0%D0%BD%D0%BE%D0%B2%D0%BA%D0%B8-Portable_.zip-2F3344?style=for-the-badge&logo=files&logoColor=white)](https://github.com/animedeed/timer-pro/releases/latest)
 
-<sub>Windows 10/11 x64 · ~55 МБ · права администратора не нужны · работает без интернета</sub>
+<sub>Windows 10/11 x64 · EXE ~51 МБ · ZIP ~64 МБ · права администратора не нужны · работает без интернета</sub>
 
 <br><br>
 
-<img src="docs/screenshots/hero.png" width="780" alt="Панель заметок, виджет таймера, плашка «Сейчас играет» и меню таймеров">
+<img src="docs/screenshots/hero.png" width="780" alt="Тёмная тема Люмен: заметки, таймер, плеер и меню">
 
 </div>
 
 <br>
+
+## Версии
+
+| Версия для Windows x64 | Установщик | Без установки |
+| --- | --- | --- |
+| [**0.4.0** · Люмен и Прилив](https://github.com/animedeed/timer-pro/releases/tag/v0.4.0) · основная | [Скачать EXE](https://github.com/animedeed/timer-pro/releases/download/v0.4.0/TimerPro-0.4.0-Setup.exe) | [Скачать ZIP](https://github.com/animedeed/timer-pro/releases/download/v0.4.0/TimerPro-0.4.0-portable.zip) |
+| [**Classic 0.3.5**](https://github.com/animedeed/timer-pro/releases/tag/v0.3.5) · архивная | [Скачать EXE](https://github.com/animedeed/timer-pro/releases/download/v0.3.5/TimerPro-0.3.5-Setup.exe) | [Скачать ZIP](https://github.com/animedeed/timer-pro/releases/download/v0.3.5/TimerPro-0.3.5-portable.zip) |
+
+**Classic** сохраняет прежний интерфейс с исправлениями OpenGL и сенсорного ввода. Разработка Classic завершена. Обе версии используют одну папку данных. Перед возвратом к Classic закройте Timer Pro и сохраните копию данных.
 
 ## ✨ Возможности
 
@@ -35,7 +44,7 @@
 <td width="50%" valign="top">
 
 ### ⏱ Таймеры и секундомеры
-Сколько угодно одновременно, закреплённый показывается в виджете. Идущие таймеры продолжают считать даже после перезапуска. История сессий — в календаре по дням.
+Сколько угодно одновременно, закреплённый показывается в виджете. Идущие таймеры продолжают считать даже после перезапуска. История сессий — в календаре по дням. В «Опциях» можно изменить четыре быстрых таймера. Введите 25 для 25 минут или 0:25 для 25 секунд.
 
 </td>
 <td width="50%" valign="top">
@@ -55,7 +64,7 @@
 <td valign="top">
 
 ### 🎵 «Сейчас играет»
-Трек из Яндекс Музыки, Spotify или браузера: пауза, переключение, перемотка, бегущая строка. Громкость плеера голосом — без изменения системной.
+Трек из Яндекс Музыки, Spotify или браузера: пауза, переключение, перемотка, бегущая строка. Меняйте громкость приложения и выбирайте устройства ввода и вывода в меню звука. Реакция на ритм включается отдельно в «Опциях» и работает при однозначном определении источника.
 
 </td>
 </tr>
@@ -78,11 +87,11 @@
 <div align="center">
 <table>
 <tr>
-<td align="center" valign="top"><img src="docs/screenshots/notes.png" width="380" alt="Раскрытая заметка с чек-листом, напоминанием и папками"><br><sub><b>Заметки:</b> чек-лист, напоминание, несколько папок</sub></td>
-<td align="center" valign="top"><img src="docs/screenshots/voice.png" width="380" alt="Виджет слушает команду, настройки голоса"><br><sub><b>Джарвис:</b> «Слушаю…», выбор микрофона, услышанная фраза</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/light.png" width="380" alt="Светлая тема Прилив с заметками, таймером и плеером"><br><sub><b>Прилив:</b> светлая тема</sub></td>
+<td align="center" valign="top"><img src="docs/screenshots/sound.png" width="380" alt="Люмен: меню звука с громкостью и устройствами"><br><sub><b>Звук:</b> громкость плеера и аудиоустройства</sub></td>
 </tr>
 </table>
-<sub>Изображения собраны по макетам интерфейса с демонстрационными данными.</sub>
+<sub>Иллюстрации интерфейса 0.4.0 созданы по макету с вымышленными данными.</sub>
 </div>
 
 ## 🎙 Голосовые команды
@@ -111,7 +120,7 @@
 
 ## 📥 Установка
 
-1. Откройте [последний релиз](https://github.com/animedeed/timer-pro/releases/latest) и скачайте один из файлов:
+1. Откройте [последний релиз](https://github.com/animedeed/timer-pro/releases/latest) или [Classic v0.3.5](https://github.com/animedeed/timer-pro/releases/tag/v0.3.5) и скачайте один из файлов:
 
    | Файл | Для чего |
    |---|---|
@@ -140,7 +149,7 @@
 <summary><b>Где хранятся таймеры, история и заметки?</b></summary>
 <br>
 
-В `%APPDATA%\myname\TimerPro\data` (`config.json` и `data.json`). Папку для данных можно сменить в настройках. При обновлении поверх старой версии всё сохраняется.
+В папке данных приложения в профиле Windows (`config.json` и `data.json`). Папку для данных можно сменить в настройках. При обновлении поверх старой версии всё сохраняется.
 </details>
 
 <details>

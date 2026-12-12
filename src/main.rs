@@ -1,9 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(windows)]
+mod beat;
+#[cfg(windows)]
+mod beat_capture;
+mod beat_ui;
 mod kit;
 mod media;
 mod notes;
+mod presets;
 mod models;
 mod storage;
 mod system;
@@ -11,6 +17,7 @@ mod theme;
 mod timer_logic;
 mod voice;
 mod volume;
+mod sound_panel;
 
 use eframe::egui;
 

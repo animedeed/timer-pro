@@ -180,7 +180,7 @@ mod backend {
                 (
                     s.title.clone(),
                     s.artist.clone(),
-                    s.source.clone(),
+                    s.source_id.clone(),
                     s.playing,
                     s.can_prev,
                     s.can_next,
