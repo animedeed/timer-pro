@@ -5,7 +5,19 @@ use std::path::PathBuf;
 const CONFIG_FILE: &str = "config.json";
 const DATA_FILE: &str = "data.json";
 
+static TEST_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Для проверки EXE разрешена только новая папка. Ошибка завершает запуск.
+pub fn init_test_profile(path: PathBuf) -> std::io::Result<()> {
+    fs::create_dir(&path)?;
+    TEST_PROFILE.set(path).expect("Профиль уже выбран");
+    Ok(())
+}
+
 pub fn get_default_path() -> PathBuf {
+    if let Some(dir) = TEST_PROFILE.get() {
+        return dir.clone();
+    }
     directories::ProjectDirs::from("com", "myname", "TimerPro")
         .map(|dirs| dirs.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."))
@@ -36,8 +48,7 @@ pub fn save_config(config: &AppConfig) {
 }
 
 pub fn load_state(custom_path: Option<&PathBuf>) -> AppState {
-    let dir = custom_path.cloned().unwrap_or_else(get_default_path);
-    let path = dir.join(DATA_FILE);
+    let path = state_file_path(custom_path);
     if let Ok(content) = fs::read_to_string(path) {
         serde_json::from_str(strip_bom(&content)).unwrap_or_default()
     } else {
@@ -46,17 +57,19 @@ pub fn load_state(custom_path: Option<&PathBuf>) -> AppState {
 }
 
 pub fn save_state(state: &AppState, custom_path: Option<&PathBuf>) {
-    let dir = custom_path.cloned().unwrap_or_else(get_default_path);
-    fs::create_dir_all(&dir).ok();
+    let path = state_file_path(custom_path);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).ok();
+    }
     if let Ok(json) = serde_json::to_string_pretty(state) {
-        fs::write(dir.join(DATA_FILE), json).ok();
+        fs::write(path, json).ok();
     }
 }
 
 /// Путь к файлу с историей — показываем его в настройках, чтобы было видно,
 /// куда именно пишутся данные.
 pub fn state_file_path(custom_path: Option<&PathBuf>) -> PathBuf {
-    custom_path.cloned().unwrap_or_else(get_default_path).join(DATA_FILE)
+    TEST_PROFILE.get().or(custom_path).cloned().unwrap_or_else(get_default_path).join(DATA_FILE)
 }
 
 #[cfg(test)]

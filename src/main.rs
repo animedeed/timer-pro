@@ -52,9 +52,22 @@ fn install_crash_report() {
 }
 
 fn main() -> eframe::Result<()> {
+    // Проверка релизного окна без рабочего профиля, ярлыка и регистрации в Windows.
+    let mut args = std::env::args_os().skip(1);
+    let test_profile = args.any(|arg| arg == "--test-profile");
+    if test_profile {
+        let Some(dir) = args.next().map(std::path::PathBuf::from) else {
+            std::process::exit(2);
+        };
+        if !dir.is_absolute() || storage::init_test_profile(dir).is_err() {
+            std::process::exit(2);
+        }
+    }
     install_crash_report();
     // Идентификатор приложения для уведомлений Windows — до создания окон.
-    system::register_app_identity();
+    if !test_profile {
+        system::register_app_identity();
+    }
 
     // Служебная проверка уведомлений: `timer_pro.exe --test-toast`.
     if std::env::args().any(|a| a == "--test-toast") {
@@ -99,7 +112,18 @@ fn main() -> eframe::Result<()> {
 
     // Конфиг читаем до создания окна: в нём лежат сохранённая позиция
     // виджета и флаг "поверх всех окон".
-    let config = storage::load_config();
+    let config = if test_profile {
+        models::AppConfig {
+            hotkeys_enabled: false,
+            tray_enabled: false,
+            notify_enabled: false,
+            music_enabled: false,
+            always_on_top: false,
+            ..Default::default()
+        }
+    } else {
+        storage::load_config()
+    };
 
     // В Windows первая смена размера поверхности OpenGL может занять сотни мс.
     // Один лишний пункт по высоте вынуждает sync_geometry выполнить её при

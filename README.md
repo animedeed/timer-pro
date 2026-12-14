@@ -32,7 +32,8 @@
 
 | Версия для Windows x64 | Установщик | Без установки |
 | --- | --- | --- |
-| [**0.4.0** · Люмен и Прилив](https://github.com/animedeed/timer-pro/releases/tag/v0.4.0) · основная | [Скачать EXE](https://github.com/animedeed/timer-pro/releases/download/v0.4.0/TimerPro-0.4.0-Setup.exe) | [Скачать ZIP](https://github.com/animedeed/timer-pro/releases/download/v0.4.0/TimerPro-0.4.0-portable.zip) |
+| [**0.4.1** · Люмен и Прилив](https://github.com/animedeed/timer-pro/releases/tag/v0.4.1) · основная | [Скачать EXE](https://github.com/animedeed/timer-pro/releases/download/v0.4.1/TimerPro-0.4.1-Setup.exe) | [Скачать ZIP](https://github.com/animedeed/timer-pro/releases/download/v0.4.1/TimerPro-0.4.1-portable.zip) |
+| [0.4.0](https://github.com/animedeed/timer-pro/releases/tag/v0.4.0) · предыдущая | [Скачать EXE](https://github.com/animedeed/timer-pro/releases/download/v0.4.0/TimerPro-0.4.0-Setup.exe) | [Скачать ZIP](https://github.com/animedeed/timer-pro/releases/download/v0.4.0/TimerPro-0.4.0-portable.zip) |
 | [**Classic 0.3.5**](https://github.com/animedeed/timer-pro/releases/tag/v0.3.5) · архивная | [Скачать EXE](https://github.com/animedeed/timer-pro/releases/download/v0.3.5/TimerPro-0.3.5-Setup.exe) | [Скачать ZIP](https://github.com/animedeed/timer-pro/releases/download/v0.3.5/TimerPro-0.3.5-portable.zip) |
 
 **Classic** сохраняет прежний интерфейс с исправлениями OpenGL и сенсорного ввода. Разработка Classic завершена. Обе версии используют одну папку данных. Перед возвратом к Classic закройте Timer Pro и сохраните копию данных.
