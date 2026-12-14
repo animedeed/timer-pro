@@ -14,7 +14,7 @@ use crate::voice::{Voice, VoiceCommand, VoiceEvent, VoiceStatus};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align2, Color32, CursorIcon, Id, Pos2, Rect, Response,
-    Sense, Stroke, StrokeKind, TextFormat, Ui, UiBuilder,
+    Sense, Stroke, StrokeKind, TextFormat, Ui, UiBuilder, Vec2,
 };
 use egui_phosphor::regular as ph;
 use rodio::{Decoder, OutputStream, Sink, Source};
@@ -251,6 +251,8 @@ const VOICE_GROUP_H: f32 = 14.0 + 4.0 + 64.0 + 22.0 + 10.0 + 22.0 + 72.0;
 
 /// Место под панель задач у нижнего края экрана.
 const TASKBAR_ALLOWANCE: f32 = 48.0;
+const WIDGET_MENU_FROM_RIGHT: f32 = 76.0;
+const PLAYER_SOUND_FROM_RIGHT: f32 = 28.0;
 
 const MONTHS_RU: [&str; 12] = [
     "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
@@ -398,6 +400,19 @@ fn accent_of(config: &AppConfig) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+pub(super) fn widget_offset(anchor_px: Pos2, window_min: Pos2, pixels_per_point: f32) -> Vec2 {
+    anchor_px.to_vec2() / pixels_per_point - window_min.to_vec2()
+}
+
+fn popup_source_enabled(button: &Response) -> bool {
+    if button.enabled() {
+        return true;
+    }
+    // У всплывающего окна свой слой, состояние кнопки на него не наследуется.
+    egui::Popup::close_id(&button.ctx, egui::Popup::default_response_id(button));
+    false
+}
+
 /// Перетаскивание окна за блок: курсор grab, при зажатии grabbing.
 
 /// Лежит ли точка рабочего стола (в физических пикселях) на каком-нибудь мониторе.
@@ -446,6 +461,19 @@ fn cursor_px() -> Option<Pos2> {
 #[cfg(windows)]
 static ORIGINAL_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+#[cfg(windows)]
+fn prevent_resize_copy(
+    pos: &mut windows::Win32::UI::WindowsAndMessaging::WINDOWPOS,
+    current: impl FnOnce() -> Option<(i32, i32)>,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOCOPYBITS, SWP_NOSIZE};
+    if !pos.flags.contains(SWP_NOSIZE) && pos.cx > 0 && pos.cy > 0
+        && current().is_some_and(|(w, h)| w > 0 && h > 0 && (w, h) != (pos.cx, pos.cy))
+    {
+        pos.flags |= SWP_NOCOPYBITS;
+    }
+}
+
 /// Перехватчик сообщений окна поверх обработчика winit.
 #[cfg(windows)]
 unsafe extern "system" fn borderless_wndproc(
@@ -457,10 +485,21 @@ unsafe extern "system" fn borderless_wndproc(
     use windows::Win32::Foundation::{LPARAM, LRESULT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, WM_KEYDOWN, WM_NCACTIVATE, WM_NCCALCSIZE, WM_SYSKEYDOWN, WNDPROC,
+        CallWindowProcW, GetWindowRect, WINDOWPOS, WM_WINDOWPOSCHANGING,
+        WM_KEYDOWN, WM_NCACTIVATE, WM_NCCALCSIZE, WM_SYSKEYDOWN, WNDPROC,
     };
     let original = ORIGINAL_WNDPROC.load(std::sync::atomic::Ordering::Relaxed);
     let original: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(original) };
+    // При смене размера не переносить пиксели прежней клиентской области.
+    if msg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
+        // WM_WINDOWPOSCHANGING передаёт изменяемый WINDOWPOS до возврата из обработчика.
+        let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+        prevent_resize_copy(pos, || {
+            let mut r = windows::Win32::Foundation::RECT::default();
+            unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+            Some((r.right - r.left, r.bottom - r.top))
+        });
+    }
     // Запись горячей клавиши: ловим нажатие здесь, до winit и egui.
     if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
         let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) } < 0;
@@ -576,6 +615,7 @@ pub struct TimerApp {
     anchor_px: Option<Pos2>,
     /// Меню раскрывается вверх: решается в момент открытия по месту на экране.
     menu_up: bool,
+    menu_from_player: bool,
     prev_menu_open: bool,
     /// Плашку «Сейчас играет» тянут мышью: её верх относительно верха виджета
     /// и где именно её схватили.
@@ -648,6 +688,7 @@ pub struct TimerApp {
 
     // заметки
     notes_open: bool,
+    notes_motion: crate::reveal::Motion,
     prev_notes_open: bool,
     /// Панель раскрывается вверх (снизу не хватает места).
     notes_up: bool,
@@ -723,6 +764,7 @@ impl TimerApp {
             ringing_since: Instant::now(),
             anchor_px: None,
             menu_up: false,
+            menu_from_player: false,
             prev_menu_open: false,
             music_drag: None,
             touch_drag: None,
@@ -771,6 +813,7 @@ impl TimerApp {
             voice_device_active: None,
             voice_devices: Vec::new(),
             notes_open: false,
+            notes_motion: crate::reveal::Motion::default(),
             prev_notes_open: false,
             notes_up: false,
             notes_right: false,
@@ -1777,7 +1820,7 @@ impl TimerApp {
     /// сохраняется или сравнивается между кадрами, хранится в физических
     /// пикселях; в точки переводим масштабом текущего кадра — тем же, которым
     /// egui переводит OuterPosition обратно в пиксели.
-    fn sync_geometry(&mut self, ctx: &egui::Context, stack_h: f32, above: f32, left: f32, right: f32) {
+    fn sync_geometry(&mut self, ctx: &egui::Context, stack_h: f32, above: f32, left: f32, right: f32) -> Vec2 {
         let ppp = ctx.pixels_per_point();
         let outer = ctx.input(|i| i.viewport().outer_rect);
 
@@ -1825,6 +1868,9 @@ impl TimerApp {
                 || (l - left).abs() > 0.5
                 || (r - right).abs() > 0.5
         });
+        let origin_changes = self.applied.is_some_and(|(_, a, _, l, _)| {
+            (a - above).abs() > 0.5 || (l - left).abs() > 0.5
+        });
         if changed || touch_moving {
             if let Some(anchor_px) = self.anchor_px {
                 let window_min = pos2(anchor_px.x / ppp - t::PAD_X - left, anchor_px.y / ppp - t::PAD_TOP - above);
@@ -1843,6 +1889,14 @@ impl TimerApp {
                 }
             }
         }
+        // eframe применяет команды после отрисовки. Этот кадр ещё в старом окне.
+        if origin_changes && !touch_moving {
+            if let (Some(anchor), Some(outer)) = (self.anchor_px, outer) {
+                return widget_offset(anchor, outer.min, ppp);
+            }
+        }
+        let (above, left) = self.applied.map(|(_, a, _, l, _)| (a, l)).unwrap_or_default();
+        vec2(t::PAD_X + left, t::PAD_TOP + above)
     }
 
     // ------------------------------------------------------------ виджет
@@ -1929,7 +1983,7 @@ impl TimerApp {
         // Справа налево: закрыть, разделитель, меню, группа play/stop или «Тихо».
         let right = rect.right() - 12.0;
         let close_r = Rect::from_center_size(pos2(right - 14.0, cy), vec2(28.0, 28.0));
-        let menu_r = Rect::from_min_size(pos2(close_r.left() - 42.0, cy - 18.0), vec2(36.0, 36.0));
+        let menu_r = Rect::from_center_size(pos2(rect.right() - WIDGET_MENU_FROM_RIGHT, cy), vec2(36.0, 36.0));
         let group_left = menu_r.left() - 82.0;
 
         // Текст: метка с иконкой режима над крупным временем.
@@ -2166,13 +2220,13 @@ impl TimerApp {
         // Кнопки: назад 28×32, play 32×32, вперёд 28×32, зазор 2.
         let mut right = full_rect.right() - 14.0;
         if self.config.music_sound_button {
-            let sound = Rect::from_center_size(pos2(right - 14.0, cy), vec2(28., 32.));
+            let sound = Rect::from_center_size(pos2(full_rect.right() - PLAYER_SOUND_FROM_RIGHT, cy), vec2(28., 32.));
             if kit::button(&full, sound, Id::new("music_sound"), Content::Icon { glyph: ph::SPEAKER_HIGH, size: 17., fill: false },
                 ButtonStyle::ghost(t::TEXT_PRIMARY(), 14), true).on_hover_text("Громкость и устройства").clicked() {
-                if self.sound.open {
-                    self.menu_open = self.sound.return_menu;
-                    self.sound.open = !self.menu_open;
+                if self.sound.is_open() && self.menu_open {
+                    self.sound.close(&mut self.menu_open);
                 } else {
+                    self.commit_presets(&ctx);
                     self.sound.show(self.menu_open);
                     self.menu_open = true;
                     self.cancel_hotkey_edit();
@@ -2496,7 +2550,6 @@ impl TimerApp {
 
     fn draw_notes(&mut self, ui: &mut Ui, rect: Rect, accent: Color32) {
         let ctx = ui.ctx().clone();
-        kit::paint_block(ui.painter(), rect, t::BLOCK_STROKE());
         let inner = rect.shrink(t::BLOCK_PAD);
         let (left, w) = (inner.left(), inner.width());
         let mut y = inner.top();
@@ -2518,6 +2571,9 @@ impl TimerApp {
         {
             self.notes_open = false;
             self.folder_edit = None;
+            let opacity = ui.opacity();
+            ui.disable();
+            ui.set_opacity(opacity);
         }
         bx -= 30.0;
         // Сортировка — выпадающее меню под кнопкой. Не по умолчанию — иконка в акценте.
@@ -2563,6 +2619,9 @@ impl TimerApp {
 
     /// Выпадающее меню сортировки под кнопкой. Возвращает выбранный порядок.
     fn sort_menu(&self, button: &Response, accent: Color32) -> Option<NotesSort> {
+        if !popup_source_enabled(button) {
+            return None;
+        }
         const W: f32 = 200.0;
         let current = self.config.notes_sort;
         let frame = egui::Frame::NONE
@@ -2674,6 +2733,9 @@ impl TimerApp {
                 acts.push(FolderAct::Select(*fid));
             }
             if let Some(id) = fid {
+                if !popup_source_enabled(&resp) {
+                    continue;
+                }
                 resp.on_hover_text("Правый клик — переименовать, цвет, удалить").context_menu(|ui| {
                     if ui.button("Переименовать").clicked() {
                         acts.push(FolderAct::Rename(*id));
@@ -2993,7 +3055,7 @@ impl TimerApp {
         let w = area.width() - 20.0;
         let mut y = area.top() + 4.0;
         let mut changed = false;
-        let enter = |ui: &Ui, resp: &Response| resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter = |ui: &Ui, resp: &Response| ui.is_enabled() && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
         {
             let note = &mut self.state.notes[idx];
@@ -3165,7 +3227,7 @@ impl TimerApp {
     fn draw_new_note(&mut self, ui: &mut Ui, r: Rect, accent: Color32) {
         let field = Rect::from_min_max(r.min, pos2(r.right() - 36.0 - 6.0, r.bottom()));
         let resp = text_field(ui, field, Id::new("notes_new"), &mut self.notes_new, "Новая заметка…", accent);
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter = ui.is_enabled() && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let add_r = Rect::from_min_size(pos2(r.right() - 36.0, r.top()), vec2(36.0, 36.0));
         let click = kit::button(ui, add_r, Id::new("notes_add"), Content::Icon { glyph: ph::PLUS, size: 18.0, fill: false }, ButtonStyle::accent(accent, t::RADIUS_CTRL), true)
             .on_hover_text("Добавить заметку")
@@ -3195,14 +3257,23 @@ impl TimerApp {
         }
     }
 
-    fn draw_menu(&mut self, ui: &mut Ui, rect: Rect, accent: Color32) {
-        kit::paint_block(ui.painter(), rect, t::BLOCK_STROKE());
-        if self.sound.open {
+    fn draw_menu(&mut self, ui: &mut Ui, rect: Rect, accent: Color32, progress: f32, sound: bool, origin: crate::reveal::Origin) {
+        let title = if sound {
+            "Звук"
+        } else {
+            ["Таймеры", "История", "Опции", "Система"][self.tab.index()]
+        };
+        let open = self.sound.wants_page(self.menu_open, sound);
+        let Some(mut panel) = crate::reveal::panel(ui, rect, origin, progress, title, accent, open) else {
+            return;
+        };
+        let rect = panel.max_rect();
+        let ui = &mut panel;
+        if sound {
             let session = self.media.snapshot();
-            let source = session.as_ref().map(|s| (s.source_id.as_str(), s.source.as_str()));
-            if self.sound.draw(ui, rect, accent, source) {
-                self.menu_open = self.sound.return_menu;
-                self.sound.open = !self.menu_open;
+            let source = session.as_ref().map(|s| s.source.as_str());
+            if self.sound.draw(ui, rect, accent, source) && self.sound.is_open() {
+                self.sound.close(&mut self.menu_open);
             }
             return;
         }
@@ -3241,6 +3312,7 @@ impl TimerApp {
             kit::paint_galley(ui.painter(), pos2(x0, r.center().y), Align2::LEFT_CENTER, ig, color);
             kit::paint_galley(ui.painter(), pos2(x0 + ix + 5.0, r.center().y), Align2::LEFT_CENTER, tg, color);
             if resp.clicked() && !active {
+                self.commit_presets(ui.ctx());
                 self.tab = tab;
                 self.tab_changed_at = Instant::now();
                 self.accent_picker_open = false;
@@ -3852,6 +3924,9 @@ impl TimerApp {
 
     /// Выпадающий список микрофонов. `Some(None)` — «по умолчанию в Windows».
     fn mic_menu(&self, button: &Response, accent: Color32) -> Option<Option<String>> {
+        if !popup_source_enabled(button) {
+            return None;
+        }
         const W: f32 = 280.0;
         let current = self.config.voice_device.clone();
         let frame = egui::Frame::NONE
@@ -4091,7 +4166,7 @@ impl TimerApp {
         }
 
         // Запись: ловим первое сочетание с не-модификаторной клавишей.
-        if recording {
+        if recording && rui.is_enabled() {
             rui.memory_mut(|m| {
                 m.request_focus(field_id);
                 m.set_focus_lock_filter(
@@ -4183,6 +4258,12 @@ impl TimerApp {
         }
 
         save
+    }
+
+    fn commit_presets(&mut self, ctx: &egui::Context) {
+        if self.tab == Tab::Settings && crate::presets::commit_valid(ctx, &mut self.config.quick_seconds) {
+            self.save_to_disk();
+        }
     }
 
     fn draw_options_tab(&mut self, ui: &mut Ui, area: Rect, accent: Color32) {
@@ -4417,7 +4498,7 @@ impl TimerApp {
         ui.expand_to_include_rect(Rect::from_min_max(area.min, pos2(area.right(), y)));
 
         // Пипетка своего цвета — поверх содержимого, под рядом свотчей.
-        if self.accent_picker_open {
+        if self.accent_picker_open && ui.is_enabled() {
             let mut color = accent;
             let area_resp = egui::Area::new(Id::new("accent_picker"))
                 .order(egui::Order::Foreground)
@@ -4476,6 +4557,13 @@ impl eframe::App for TimerApp {
             && self.config.music_enabled
             && music_full;
         self.music_glow.sync(ctx, glow_active, if music_full && self.widget_visible { self.music_last.as_ref() } else { None });
+        if self.sound.is_open() {
+            let session = self.media.snapshot();
+            self.sound.update(ctx, &mut self.menu_open, session.as_ref().map(|s| s.source_id.as_str()));
+        }
+        if (self.prev_menu_open && !self.menu_open) || ctx.input(|i| i.viewport().close_requested()) {
+            self.commit_presets(ctx);
+        }
         self.tick_timers(ctx);
         self.finish_dying_rows();
         if let Some(id) = self.ringing {
@@ -4557,14 +4645,6 @@ impl eframe::App for TimerApp {
             self.music_slot_h = music_target_h;
         }
 
-        // --- МЕНЮ ---
-        let menu_raw = ctx.animate_value_with_time(
-            Id::new("menu_vis"),
-            if self.menu_open { 1.0 } else { 0.0 },
-            if self.menu_open { t::ANIM_MENU_OPEN } else { t::ANIM_MENU_CLOSE },
-        );
-        let menu_present = self.menu_open || menu_raw > 0.001;
-
         // --- РАСКЛАДКА СТОПКИ ---
         // По вертикали всё считается относительно верха виджета (вниз — плюс).
         // Виджет стоит на месте; плашка закреплена над ним или под ним, меню
@@ -4575,32 +4655,28 @@ impl eframe::App for TimerApp {
         let slot_above = -(gap + music_h);
         let music_home = if self.config.music_above { slot_above } else { slot_below };
 
-        if !menu_present { self.sound.open = false; }
-        let just_opened = self.menu_open && !self.prev_menu_open;
+        let just_opened = self.menu_open && !self.prev_menu_open && self.sound.hidden();
         if just_opened {
             let music_below_part = if music_present && !self.config.music_above { gap + slot_h } else { 0.0 };
             let music_above_part = if music_present && self.config.music_above { gap + slot_h } else { 0.0 };
             let need_below = t::WIDGET_H + music_below_part + gap + t::MENU_H;
             let need_above = music_above_part + gap + t::MENU_H;
             self.menu_up = self.choose_menu_up(&ctx, need_below, need_above);
+            self.menu_from_player = self.sound.from_player();
         }
+        let (draw_sound, menu_raw) = self.sound.page(&ctx, self.menu_open);
+        let menu_present = self.menu_open || menu_raw > 0.;
         self.prev_menu_open = self.menu_open;
 
         // --- ЗАМЕТКИ ---
         // Панель стоит сбоку от виджета (слева, если там есть место) и
         // по высоте растёт туда же, куда хватает экрана.
-        let notes_raw = ctx.animate_value_with_time(
-            Id::new("notes_vis"),
-            if self.notes_open { 1.0 } else { 0.0 },
-            if self.notes_open { t::ANIM_MENU_OPEN } else { t::ANIM_MENU_CLOSE },
-        );
-        let notes_present = self.notes_open || notes_raw > 0.001;
         // По высоте — от виджета до дальнего края меню настроек (как будто оно открыто),
         // чтобы панель и меню заканчивались на одной линии.
         let music_below = if music_present && !self.config.music_above { gap + slot_h } else { 0.0 };
         let music_above = if music_present && self.config.music_above { gap + slot_h } else { 0.0 };
         let notes_full = |up: bool| t::WIDGET_H + gap + t::MENU_H + if up { music_above } else { music_below };
-        if self.notes_open && !self.prev_notes_open {
+        if self.notes_open && !self.prev_notes_open && self.notes_motion.hidden() {
             self.notes_up = if self.menu_open {
                 self.menu_up
             } else {
@@ -4608,6 +4684,8 @@ impl eframe::App for TimerApp {
             };
             self.notes_right = !self.notes_fit_left(&ctx, t::NOTES_W + gap);
         }
+        let notes_raw = self.notes_motion.advance(&ctx, self.notes_open, t::ANIM_NOTES_CLOSE);
+        let notes_present = self.notes_open || notes_raw > 0.;
         self.prev_notes_open = self.notes_open;
         let notes_target = notes_full(self.notes_up);
         let notes_h = ctx.animate_value_with_time(Id::new("notes_h"), notes_target, t::ANIM_MUSIC_RESIZE);
@@ -4631,12 +4709,10 @@ impl eframe::App for TimerApp {
         // Меню стоит за плашкой, если та с той же стороны виджета. Когда плашку
         // переставили, меню плавно сдвигается; в момент открытия — встаёт сразу.
         let music_on_menu_side = music_present && self.config.music_above == self.menu_up;
-        let menu_target = if self.menu_up {
-            -(gap + t::MENU_H) - if music_on_menu_side { gap + slot_h } else { 0.0 }
-        } else {
-            t::WIDGET_H + gap + if music_on_menu_side { slot_h + gap } else { 0.0 }
-        };
-        let shift_time = if just_opened || !menu_present { 0.0001 } else { t::ANIM_MENU_SHIFT };
+        let menu_home = if self.menu_up { -(gap + t::MENU_H) } else { t::WIDGET_H + gap };
+        let axis = if self.menu_up { -1. } else { 1. };
+        let menu_target = menu_home + if music_on_menu_side { axis * (gap + slot_h) } else { 0. };
+        let shift_time = if just_opened || !menu_present { 0. } else { t::ANIM_MENU_SHIFT };
         let menu_y = ctx.animate_value_with_time(Id::new("menu_y"), menu_target, shift_time);
 
         // Окно вмещает все блоки. Пока плашку тянут или она доезжает, держим
@@ -4688,7 +4764,7 @@ impl eframe::App for TimerApp {
                 self.touch_drag = None;
             }
         }
-        self.sync_geometry(&ctx, stack_h, above_ext, left_ext, right_ext);
+        let widget_offset = self.sync_geometry(&ctx, stack_h, above_ext, left_ext, right_ext);
         if self.hold_until_placed {
             if self.geometry_pending.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(16));
@@ -4696,14 +4772,13 @@ impl eframe::App for TimerApp {
             }
             self.hold_until_placed = false;
         }
-        let (above, left) = self.applied.map(|(_, a, _, l, _)| (a, l)).unwrap_or((0.0, 0.0));
-
         let origin = ui.max_rect().min;
-        let x = origin.x + t::PAD_X + left;
-        let widget_top = origin.y + t::PAD_TOP + above;
+        let x = origin.x + widget_offset.x;
+        let widget_top = origin.y + widget_offset.y;
         let widget_rect = Rect::from_min_size(pos2(x, widget_top), vec2(t::WINDOW_W, t::WIDGET_H));
         // Блоки центрируются по виджету: плашка уже него, меню — во всю ширину.
         let center_x = x + t::WINDOW_W / 2.0;
+        let music_alpha = ease_out(music_vis);
         let music_rect = music_present.then(|| {
             let center = pos2(center_x, widget_top + music_y + music_h / 2.0);
             let hovered = ui.rect_contains_pointer(Rect::from_center_size(center, vec2(self.music_width, music_h)));
@@ -4711,40 +4786,38 @@ impl eframe::App for TimerApp {
                 let k = ctx.animate_bool_with_time(Id::new("music_wide"), hovered && music_h > t::MUSIC_MINI_H, 0.34);
                 self.music_width = t::MUSIC_W + (t::WINDOW_W - t::MUSIC_W) * ease_out(k);
             }
-            Rect::from_center_size(center, vec2(self.music_width, music_h))
+            // Корень перехода и плеер используют один и тот же рисуемый прямоугольник.
+            let toward_widget = if music_y < 0.0 { 1.0 } else { -1.0 };
+            let offset = vec2(0., toward_widget * 6. * (1. - music_alpha));
+            Rect::from_center_size(center, vec2(self.music_width, music_h)).translate(offset)
         });
         let menu_rect = menu_present.then(|| Rect::from_min_size(pos2(x, widget_top + menu_y), vec2(t::WINDOW_W, t::MENU_H)));
 
+        // Сначала переходы, затем плеер и виджет. Так корень капли скрыт
+        // внутри родителя, а его кнопки и дорожка всегда остаются сверху.
+        if notes_present {
+            let nx = if self.notes_right { x + t::WINDOW_W + gap } else { x - gap - t::NOTES_W };
+            let r = Rect::from_min_size(pos2(nx, widget_top + notes_y), vec2(t::NOTES_W, notes_h));
+            let origin = crate::reveal::Origin::notes(widget_rect, self.notes_right);
+            if let Some(mut panel) = crate::reveal::panel(ui, r, origin, notes_raw, "Заметки", accent, self.notes_open) {
+                let content_rect = panel.max_rect();
+                self.draw_notes(&mut panel, content_rect, accent);
+            }
+        }
+        if let Some(r) = menu_rect {
+            let action_x = if self.menu_from_player {
+                center_x + self.music_width / 2. - PLAYER_SOUND_FROM_RIGHT
+            } else {
+                widget_rect.right() - WIDGET_MENU_FROM_RIGHT
+            };
+            let origin = crate::reveal::Origin::menu_stack(widget_rect, music_rect, self.menu_up, action_x);
+            self.draw_menu(ui, r, accent, menu_raw, draw_sound, origin);
+        }
         {
             let mut wui = ui.new_child(UiBuilder::new().max_rect(widget_rect).id_salt("widget"));
             self.draw_widget(&mut wui, widget_rect, accent);
         }
-        if notes_present {
-            let nx = if self.notes_right { x + t::WINDOW_W + gap } else { x - gap - t::NOTES_W };
-            let r = Rect::from_min_size(pos2(nx, widget_top + notes_y), vec2(t::NOTES_W, notes_h));
-            // Открытие: alpha 0 → 1 и сдвиг 8 → 0 от виджета.
-            let e = ease_out(notes_raw);
-            let toward_widget = if self.notes_right { -1.0 } else { 1.0 };
-            let r = r.translate(vec2(toward_widget * 15.0 * (1.0 - e), 0.0));
-            let mut nui = ui.new_child(UiBuilder::new().max_rect(r).id_salt("notes"));
-            nui.multiply_opacity(e);
-            self.draw_notes(&mut nui, r, accent);
-        }
-        if let Some(r) = menu_rect {
-            // Открытие меню: alpha 0 → 1 и сдвиг 8 → 0 от виджета.
-            let e = ease_out(menu_raw);
-            let toward_widget = if self.menu_up { 1.0 } else { -1.0 };
-            let r = r.translate(vec2(0.0, toward_widget * 15.0 * (1.0 - e)));
-            let mut menu_ui = ui.new_child(UiBuilder::new().max_rect(r).id_salt("menu"));
-            menu_ui.multiply_opacity(e);
-            self.draw_menu(&mut menu_ui, r, accent);
-        }
         if let Some(r) = music_rect {
-            // Появление: alpha 0 → 1 и сдвиг 6 → 0 от виджета.
-            let e = ease_out(music_vis);
-            let toward_widget = if music_y < 0.0 { 1.0 } else { -1.0 };
-            let r = r.translate(vec2(0.0, toward_widget * 6.0 * (1.0 - e)));
-
             // Плашку можно перетащить над виджетом или под него. Зона перетаскивания
             // выделяется до кнопок плашки, поэтому кнопки по-прежнему нажимаются.
             let drag = ui.interact(r, Id::new("music_drag"), Sense::click_and_drag());
@@ -4786,7 +4859,7 @@ impl eframe::App for TimerApp {
             }
 
             let mut mui = ui.new_child(UiBuilder::new().max_rect(r).id_salt("music"));
-            mui.multiply_opacity(e);
+            mui.multiply_opacity(music_alpha);
             self.draw_music(&mut mui, r, accent);
         } else {
             self.music_drag = None;
@@ -4826,6 +4899,67 @@ impl eframe::App for TimerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_popup_closes_when_its_source_becomes_disabled() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(20., 20.), vec2(28., 28.));
+        let id = Id::new("notes_sort");
+        for open in [true, false] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut panel = ui.new_child(egui::UiBuilder::new().id_salt("notes"));
+                if !open {
+                    panel.disable();
+                }
+                let button = panel.interact(rect, id, Sense::click());
+                let popup_id = egui::Popup::default_response_id(&button);
+                if open {
+                    egui::Popup::open_id(&ctx, popup_id);
+                }
+                assert!(egui::Popup::is_id_open(&ctx, popup_id));
+                assert_eq!(popup_source_enabled(&button), open);
+                assert_eq!(egui::Popup::is_id_open(&ctx, popup_id), open);
+                assert_eq!(egui::Popup::menu(&button).show(|ui| ui.button("Сортировка")).is_some(), open);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn n7_copy_bits_only_on_real_resize() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
+        };
+        let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+        let mut pos = WINDOWPOS { cx: 350, cy: 64, flags: flags | SWP_NOSIZE, ..Default::default() };
+        prevent_resize_copy(&mut pos, || panic!("Запрос размера при перемещении"));
+        assert_eq!(pos.flags, flags | SWP_NOSIZE);
+        for (old, copy_off) in [
+            (None, false), (Some((350, 64)), false), (Some((350, 0)), false),
+            (Some((350, 620)), true), (Some((712, 64)), true), (Some((438, 80)), true),
+        ] {
+            pos.flags = flags;
+            prevent_resize_copy(&mut pos, || old);
+            assert_eq!(pos.flags, if copy_off { flags | SWP_NOCOPYBITS } else { flags });
+        }
+        pos.cx = 0;
+        pos.flags = flags;
+        prevent_resize_copy(&mut pos, || Some((350, 64)));
+        assert_eq!(pos.flags, flags);
+    }
+
+    #[test]
+    fn window_expansion_left_and_up_keeps_physical_widget_anchor() {
+        let ppp = 1.25;
+        let anchor = pos2(1000., 875.);
+        let local = vec2(t::PAD_X, t::PAD_TOP);
+        let expanded = local + vec2(356., 552.);
+        let old_window = (anchor.to_vec2() / ppp - local).to_pos2();
+        let new_window = (anchor.to_vec2() / ppp - expanded).to_pos2();
+        assert_eq!(widget_offset(anchor, old_window, ppp), local);
+        assert_eq!(widget_offset(anchor, new_window, ppp), expanded);
+    }
 
     #[test]
     fn theme_accent_and_existing_settings_survive_switch() {
@@ -4876,10 +5010,13 @@ mod tests {
                     let raw=egui::RawInput { screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(706.,698.))), ..Default::default() };
                     let mut out=ctx.run_ui(raw,|ui|{
                         let panel=|x,y,w,h|Rect::from_min_size(pos2(x,y),vec2(w,h));
-                        app.draw_notes(ui,panel(0.,0.,350.,698.),accent);
+                        let notes = panel(0.,0.,350.,698.);
+                        let origin = crate::reveal::Origin::notes(panel(356.,0.,350.,64.),false);
+                        let mut pane = crate::reveal::panel(ui, notes, origin, 1., "Заметки", accent, true).unwrap();
+                        app.draw_notes(&mut pane,notes,accent);
                         app.draw_widget(ui,panel(356.,if above{88.}else{0.},350.,64.),accent);
                         app.draw_music(ui,panel(368.,if above{0.}else{70.},326.,82.),accent);
-                        app.draw_menu(ui,panel(356.,158.,350.,540.),accent);
+                        app.draw_menu(ui,panel(356.,158.,350.,540.),accent,1.,false,crate::reveal::Origin::menu(panel(368.,70.,326.,82.),false,true));
                     });
                     out.textures_delta.clear();
                     let primitives=ctx.tessellate(out.shapes,out.pixels_per_point);

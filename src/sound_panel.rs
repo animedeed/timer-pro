@@ -1,23 +1,32 @@
 //! Операции Core Audio выполняются вне отрисовки. Уровень применяется при отпускании.
 use crate::{
     kit::{self, ButtonStyle, Content},
+    reveal::Motion,
     theme as t,
     volume::{self, Device, Panel},
 };
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui, UiBuilder};
+use eframe::egui::{self, Align2, Color32, Id, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use egui_phosphor::regular as ph;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 #[derive(Default)]
 pub struct SoundPanel {
-    pub open: bool,
-    pub return_menu: bool,
+    route: Route,
+    shown_sound: bool,
+    motion: Motion,
     source: Option<String>,
     snapshot: Option<Panel>,
     task: Option<Receiver<Result<Panel, String>>>,
     error: Option<String>,
-    since: Option<Instant>,
+}
+
+// Целевая страница и та, что ещё видна при закрытии, могут различаться.
+#[derive(Default, PartialEq, Debug)]
+enum Route {
+    #[default]
+    Closed,
+    Player,
+    Menu,
 }
 
 enum Action {
@@ -28,11 +37,50 @@ enum Action {
 
 impl SoundPanel {
     pub fn show(&mut self, menu: bool) {
-        self.open = true;
-        self.return_menu = menu;
-        self.since = Some(Instant::now());
-        self.snapshot = None;
-        self.error = None;
+        self.route = if menu { Route::Menu } else { Route::Player };
+        if !self.shown_sound || self.hidden() {
+            self.snapshot = None;
+            self.error = None;
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        matches!(self.route, Route::Player | Route::Menu)
+    }
+
+    pub fn from_player(&self) -> bool {
+        self.route == Route::Player
+    }
+
+    pub fn close(&mut self, menu: &mut bool) {
+        *menu = self.route == Route::Menu;
+        self.route = Route::Closed;
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.motion.hidden()
+    }
+
+    pub fn wants_page(&self, menu_open: bool, sound: bool) -> bool {
+        menu_open && sound == self.is_open()
+    }
+
+    pub fn page(&mut self, ctx: &egui::Context, menu_open: bool) -> (bool, f32) {
+        if !menu_open {
+            self.route = Route::Closed;
+        }
+        let wanted = self.is_open();
+        if menu_open && self.motion.hidden() {
+            self.shown_sound = wanted;
+        }
+        let expanding = self.wants_page(menu_open, self.shown_sound);
+        let phase = self.motion.advance(ctx, expanding, t::ANIM_MENU_CLOSE);
+        // Страница меняется внутри общей капли, пока обе подписи скрыты.
+        if menu_open && !expanding && phase <= 0.16 {
+            self.shown_sound = wanted;
+            ctx.request_repaint();
+        }
+        (self.shown_sound, phase)
     }
 
     fn send(&mut self, ctx: &egui::Context, action: Action) {
@@ -56,14 +104,20 @@ impl SoundPanel {
         });
     }
 
-    pub fn draw(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        accent: Color32,
-        source: Option<(&str, &str)>,
-    ) -> bool {
-        let id = source.map(|s| s.0.to_owned()).filter(|s| !s.is_empty());
+    /// Получаем список в начале перехода, пока панель ещё не видна.
+    pub fn update(&mut self, ctx: &egui::Context, menu: &mut bool, source: Option<&str>) {
+        if !self.is_open() {
+            return;
+        }
+        if !*menu {
+            self.route = Route::Closed;
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.close(menu);
+            return;
+        }
+        let id = source.filter(|s| !s.is_empty()).map(str::to_owned);
         if self.source != id {
             self.source = id;
             self.snapshot = None;
@@ -90,16 +144,14 @@ impl SoundPanel {
             }
         }
         if self.task.is_none() && self.snapshot.is_none() && self.error.is_none() {
-            self.send(ui.ctx(), Action::Read);
+            self.send(ctx, Action::Read);
         }
-        let k = self.since.map_or(1.0, |t| kit::tween(t, 0.28));
-        if k < 1.0 {
-            ui.ctx().request_repaint();
-        }
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, rect: Rect, accent: Color32, source: Option<&str>) -> bool {
         let mut inner = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("sound"));
-        inner.multiply_opacity(k);
         let ui = &mut inner;
-        let r = rect.shrink(17.0).translate(vec2(0., 6. * (1. - k)));
+        let r = rect.shrink(17.0);
         let x = r.left();
         let y = r.top();
         kit::text(
@@ -124,7 +176,6 @@ impl SoundPanel {
             true,
         )
         .clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
             return true;
         }
@@ -172,7 +223,7 @@ impl SoundPanel {
                 ui,
                 pos2(x, y + 61.),
                 Align2::LEFT_CENTER,
-                source.map_or("Плеер", |s| s.1),
+                source.unwrap_or("Плеер"),
                 t::medium(13.),
                 t::TEXT_PRIMARY(),
                 122.,
@@ -293,4 +344,128 @@ fn device_row(ui: &mut Ui, d: &Device, icon: &str, accent: Color32, ready: bool)
         );
     }
     b.clicked() && !d.selected
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    fn sample(ctx: &egui::Context, panel: &mut SoundPanel, frame: u32, menu: bool) -> (bool, f32) {
+        let input = egui::RawInput {
+            time: Some(f64::from(frame) / 60.),
+            ..Default::default()
+        };
+        let mut page = (false, 0.);
+        let mut out = ctx.run_ui(input, |_| page = panel.page(ctx, menu));
+        out.textures_delta.clear();
+        page
+    }
+
+    #[test]
+    fn closing_during_swap_keeps_current_side_and_size() {
+        let ctx = egui::Context::default();
+        let mut sound = SoundPanel::default();
+        for frame in 0..60 {
+            sample(&ctx, &mut sound, frame, true);
+        }
+        sound.show(true);
+        for frame in 60..72 {
+            sample(&ctx, &mut sound, frame, true);
+        }
+        let before = sample(&ctx, &mut sound, 72, true);
+        let after = sample(&ctx, &mut sound, 73, false);
+        assert!(!before.0 && !after.0);
+        assert!(after.1 < before.1 && before.1 - after.1 < 0.03);
+        for frame in 74..110 {
+            let (page, _) = sample(&ctx, &mut sound, frame, false);
+            assert!(!page);
+        }
+        assert!(sound.hidden());
+    }
+
+    #[test]
+    fn input_target_changes_before_the_visible_page_moves() {
+        let ctx = egui::Context::default();
+        let mut panel = SoundPanel::default();
+        let mut menu = true;
+        for frame in 0..=60 {
+            sample(&ctx, &mut panel, frame, menu);
+        }
+        panel.show(true);
+        let (shown_sound, phase) = sample(&ctx, &mut panel, 60, menu);
+        assert_eq!((shown_sound, phase), (false, 1.));
+        assert!(!panel.wants_page(menu, shown_sound));
+        for frame in 61..=150 {
+            sample(&ctx, &mut panel, frame, menu);
+        }
+        panel.close(&mut menu);
+        let (shown_sound, phase) = sample(&ctx, &mut panel, 150, menu);
+        assert_eq!((shown_sound, phase), (true, 1.));
+        assert!(!panel.wants_page(menu, shown_sound));
+        assert!(!panel.wants_page(false, false));
+    }
+
+    #[test]
+    fn quick_page_changes_reverse_until_label_is_hidden() {
+        let ctx = egui::Context::default();
+        let mut sound = SoundPanel::default();
+        let mut menu = true;
+        let mut before = (false, 0.);
+        let mut changes = 0;
+        for frame in 0..275 {
+            match frame {
+                60 | 76 | 94 => sound.show(true),
+                68 | 83 | 177 => sound.close(&mut menu),
+                _ => {}
+            }
+            let now = sample(&ctx, &mut sound, frame, menu);
+            assert!(
+                (now.1 - before.1).abs() < 0.03,
+                "{frame}: {before:?} -> {now:?}"
+            );
+            if now.0 != before.0 {
+                assert!(now.1 <= 0.16);
+                assert!(frame >= 94);
+                changes += 1;
+            }
+            if frame == 176 {
+                assert_eq!(now, (true, 1.));
+            }
+            before = now;
+        }
+        assert_eq!(changes, 2);
+        assert_eq!(before, (false, 1.));
+    }
+
+    #[test]
+    fn second_click_reopens_closing_panel_and_escape_works_before_drawing() {
+        let ctx = egui::Context::default();
+        let mut panel = SoundPanel::default();
+        let mut menu = true;
+        panel.show(false);
+        panel.close(&mut menu);
+        assert!(!menu && !panel.is_open());
+        panel.show(menu);
+        menu = true;
+        assert!(panel.is_open());
+        for from_menu in [true, false] {
+            panel.show(from_menu);
+            let event = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |_| panel.update(&ctx, &mut menu, None));
+            out.textures_delta.clear();
+            assert_eq!(menu, from_menu);
+            assert!(!panel.is_open());
+            assert!(panel.task.is_none());
+        }
+    }
 }

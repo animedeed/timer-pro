@@ -128,7 +128,7 @@ impl MusicGlow {
 
     #[cfg(windows)]
     pub fn sync(&mut self, ctx: &egui::Context, active: bool, snapshot: Option<&Snapshot>) {
-        let Some(track) = snapshot.filter(|s| s.playing && !s.source_id.is_empty()) else {
+        let Some(track) = snapshot.filter(|s| s.playing) else {
             #[cfg(windows)]
             {
                 self.session = None;
@@ -141,7 +141,7 @@ impl MusicGlow {
         };
         self.playing = true;
         self.faded_at = None;
-        if !active {
+        if !active || track.source_id.is_empty() {
             self.session = None;
             return;
         }
@@ -215,26 +215,33 @@ impl MusicGlow {
             0.
         };
         let power = (base * fade + beat * 0.62).min(1.);
-        let animated = preview.is_some() || (motion && fade > 0.) || beat > 0.001;
+        let animated = preview.is_some()
+            || (motion && fade > 0.)
+            || self
+                .pulse
+                .is_some_and(|(at, _)| at.elapsed().as_secs_f32() < PULSE_SECS);
         let time = ui.input(|i| i.time as f32);
-        let (mesh, outline) = backdrop_mesh(rect, accent, light, above, time, power, beat);
+        let mesh = backdrop_mesh(
+            rect,
+            accent,
+            light,
+            above,
+            time,
+            power,
+            beat,
+            ui.ctx().pixels_per_point(),
+        );
         ui.painter().add(mesh);
-        ui.painter().add(egui::Shape::closed_line(
-            outline,
-            egui::Stroke::new(
-                1.0,
-                if light {
-                    Color32::from_rgba_unmultiplied(91, 156, 142, 100)
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 75)
-                },
-            ),
-        ));
         if animated {
-            schedule_frame(ui, 33);
+            schedule_frame(ui, 16);
         }
     }
 }
+
+// На концах шаг по углу, иначе первый отрезок скругления выглядит прямым.
+const CAP: usize = 20;
+const STEPS: usize = 192;
+const PULSE_SECS: f32 = 0.4;
 
 // Полосы заполняют вогнутый волнистый контур без отсечения свечения.
 fn backdrop_mesh(
@@ -245,10 +252,13 @@ fn backdrop_mesh(
     time: f32,
     power: f32,
     beat: f32,
-) -> (egui::Mesh, Vec<egui::Pos2>) {
+    scale: f32,
+) -> egui::Mesh {
     use std::f32::consts::PI;
-    const STEPS: usize = 160;
-    let body = rect.height() * 66.0 / 82.0;
+    // Граница в физических пикселях не должна утолщаться при переходе на другой монитор.
+    let feather = (1.35 / scale.max(0.5)).min(rect.width().min(rect.height()) * 0.2);
+    let body = rect.height() * 66.0 / 82.0 - 2.0 * feather;
+    let rect = rect.shrink(feather);
     let wave_space = rect.height() - body;
     let radius = (body * (if light { 24.0 } else { 31.0 }) / 66.0).min(rect.width() / 2.0);
     let base = if light {
@@ -262,18 +272,28 @@ fn backdrop_mesh(
         accent
     };
     let mut mesh = egui::Mesh::default();
-    let mut top = Vec::with_capacity(STEPS + 1);
-    let mut bottom = Vec::with_capacity(STEPS + 1);
+    mesh.vertices.reserve(7 * (STEPS + 1));
+    mesh.indices.reserve(36 * (STEPS + 1));
     for i in 0..=STEPS {
-        let x = rect.width() * i as f32 / STEPS as f32;
-        let edge = x.min(rect.width() - x);
+        let j = i.min(STEPS - i);
+        let offset = if j < CAP {
+            radius * (1.0 - (j as f32 * PI / (2. * CAP as f32)).cos())
+        } else {
+            radius + (rect.width() - 2. * radius) * (j - CAP) as f32 / (STEPS - 2 * CAP) as f32
+        };
+        let x = if i > STEPS / 2 {
+            rect.width() - offset
+        } else {
+            offset
+        };
+        let edge = offset;
         let round = if edge < radius {
             radius - (radius * radius - (radius - edge).powi(2)).max(0.0).sqrt()
         } else {
             0.0
         };
         let f = ((x - radius) / (rect.width() - 2.0 * radius).max(0.001)).clamp(0.0, 1.0);
-        let env = (PI * f).sin().max(0.0).powf(0.65);
+        let env = (PI * f).sin().max(0.0).powf(1.2);
         let u = ((f - 0.5).powi(2) + 0.0004).sqrt() - 0.02;
         let pulse = 0.5 + 0.5 * (time * 2.0 * PI + u * 3.0).cos();
         let a = if light {
@@ -299,8 +319,6 @@ fn backdrop_mesh(
                 },
             )
         };
-        top.push(point(y0));
-        bottom.push(point(y1));
         let glow =
             (-(x / rect.width() - 0.28 - 0.17 * power * (time * 0.86).sin()).powi(2) / 0.065).exp();
         let glow2 = (-(x / rect.width() - 0.83).powi(2) / 0.045).exp();
@@ -323,9 +341,45 @@ fn backdrop_mesh(
             }
         }
     }
-    bottom.reverse();
-    top.extend(bottom);
-    (mesh, top)
+    // У произвольного Mesh нет автоматического сглаживания egui. Внешняя полоса
+    // переходит от цвета рамки к прозрачности строго по нормали, в том числе в изгибах.
+    let count = 2 * (STEPS + 1);
+    let edge = |i: usize| {
+        if i <= STEPS {
+            3 * i
+        } else {
+            3 * (count - 1 - i) + 2
+        }
+    };
+    let rim = if light {
+        Color32::from_rgb(91, 156, 142)
+    } else {
+        Color32::WHITE
+    };
+    let start = mesh.vertices.len() as u32;
+    for i in 0..count {
+        let vertex = mesh.vertices[edge(i)];
+        let prev = mesh.vertices[edge((i + count - 1) % count)].pos;
+        let next = mesh.vertices[edge((i + 1) % count)].pos;
+        let tangent =
+            ((vertex.pos - prev).normalized() + (next - vertex.pos).normalized()).normalized();
+        let outward = egui::vec2(tangent.y, -tangent.x) * if above { -feather } else { feather };
+        let border = vertex
+            .color
+            .lerp_to_gamma(rim, if light { 0.32 } else { 0.19 });
+        mesh.colored_vertex(vertex.pos + outward * 0.23, border);
+        mesh.colored_vertex(vertex.pos + outward, Color32::TRANSPARENT);
+    }
+    for i in 0..count {
+        let j = (i + 1) % count;
+        let a = start + 2 * i as u32;
+        let b = start + 2 * j as u32;
+        mesh.add_triangle(edge(i) as u32, edge(j) as u32, b);
+        mesh.add_triangle(edge(i) as u32, b, a);
+        mesh.add_triangle(a, b, b + 1);
+        mesh.add_triangle(a, b + 1, a + 1);
+    }
+    mesh
 }
 
 fn decay(seconds: f32) -> f32 {
@@ -348,7 +402,7 @@ fn envelope(age: f32, from: f32) -> f32 {
     if age < 0.08 {
         from + (1.0 - from) * smooth(age / 0.08)
     } else {
-        1.0 - smooth(((age - 0.08) / 0.32).min(1.0))
+        1.0 - smooth(((age - 0.08) / (PULSE_SECS - 0.08)).min(1.0))
     }
 }
 
@@ -356,23 +410,62 @@ fn envelope(age: f32, from: f32) -> f32 {
 mod tests {
     use super::*;
     #[test]
+    fn curved_fill_has_continuous_transparent_fringe() {
+        let rect = Rect::from_min_size(egui::pos2(0.3, 0.7), egui::vec2(326., 82.));
+        for scale in [1., 1.25, 1.5, 2.] {
+            for above in [false, true] {
+                for light in [false, true] {
+                    let mesh = backdrop_mesh(
+                        rect,
+                        Color32::LIGHT_BLUE,
+                        light,
+                        above,
+                        0.6,
+                        1.0,
+                        0.8,
+                        scale,
+                    );
+                    let fringe = &mesh.vertices[3 * (STEPS + 1)..];
+                    assert_eq!(fringe.len(), 4 * (STEPS + 1));
+                    for pair in fringe.chunks_exact(2) {
+                        assert_eq!((pair[0].color.a(), pair[1].color.a()), (255, 0));
+                        assert!(((pair[0].pos - pair[1].pos).length() * scale - 1.04).abs() < 0.01);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn backdrop_geometry_is_symmetric_mirrored_and_bounded() {
         for width in [326.0, 350.0] {
             let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(width, 82.0));
             for time in [0.0, 0.37, 1.2] {
-                let (mesh, outline) =
-                    backdrop_mesh(rect, Color32::LIGHT_BLUE, false, false, time, 1.0, 0.5);
-                let (mirror, _) =
-                    backdrop_mesh(rect, Color32::LIGHT_BLUE, false, true, time, 1.0, 0.5);
+                let mesh = backdrop_mesh(
+                    rect,
+                    Color32::LIGHT_BLUE,
+                    false,
+                    false,
+                    time,
+                    1.0,
+                    0.5,
+                    1.25,
+                );
+                let mirror =
+                    backdrop_mesh(rect, Color32::LIGHT_BLUE, false, true, time, 1.0, 0.5, 1.25);
                 assert!(mesh.is_valid() && mirror.is_valid());
-                assert!(outline.iter().all(|p| rect.expand(0.001).contains(*p)));
+                assert!(
+                    mesh.vertices
+                        .iter()
+                        .all(|v| rect.expand(0.001).contains(v.pos))
+                );
                 for (a, b) in mesh.vertices.iter().zip(&mirror.vertices) {
                     assert!((a.pos.x - b.pos.x).abs() < 0.001);
                     assert!((a.pos.y + b.pos.y - rect.top() - rect.bottom()).abs() < 0.001);
                 }
-                for i in 0..=160 {
+                for i in 0..=STEPS {
                     let a = mesh.vertices[i * 3 + 2].pos.y;
-                    let b = mesh.vertices[(160 - i) * 3 + 2].pos.y;
+                    let b = mesh.vertices[(STEPS - i) * 3 + 2].pos.y;
                     assert!((a - b).abs() < 0.001);
                 }
             }
@@ -381,8 +474,18 @@ mod tests {
     #[test]
     fn backdrop_moves_only_when_power_is_present() {
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(326.0, 82.0));
-        let render =
-            |time, power| backdrop_mesh(rect, Color32::LIGHT_BLUE, true, false, time, power, 0.0).0;
+        let render = |time, power| {
+            backdrop_mesh(
+                rect,
+                Color32::LIGHT_BLUE,
+                true,
+                false,
+                time,
+                power,
+                0.0,
+                1.0,
+            )
+        };
         let positions =
             |mesh: egui::Mesh| mesh.vertices.into_iter().map(|v| v.pos).collect::<Vec<_>>();
         assert_eq!(positions(render(0.0, 0.0)), positions(render(1.0, 0.0)));
@@ -414,7 +517,7 @@ mod tests {
     #[test]
     fn backdrop_stays_inside_and_responds_to_accent_and_pulse() {
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(326.0, 82.0));
-        let render = |accent, beat| backdrop_mesh(rect, accent, false, false, 0.0, 0.35, beat).0;
+        let render = |accent, beat| backdrop_mesh(rect, accent, false, false, 0.0, 0.35, beat, 1.0);
         let a = render(Color32::LIGHT_BLUE, 0.0);
         let b = render(Color32::LIGHT_RED, 0.0);
         let c = render(Color32::LIGHT_BLUE, 1.0);

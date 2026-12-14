@@ -10,6 +10,7 @@ mod kit;
 mod media;
 mod notes;
 mod presets;
+mod reveal;
 mod models;
 mod storage;
 mod system;
@@ -100,11 +101,14 @@ fn main() -> eframe::Result<()> {
     // виджета и флаг "поверх всех окон".
     let config = storage::load_config();
 
-    // Окно чуть больше виджета: прозрачные поля нужны под тень блоков.
+    // В Windows первая смена размера поверхности OpenGL может занять сотни мс.
+    // Один лишний пункт по высоте вынуждает sync_geometry выполнить её при
+    // запуске, даже если плеер скрыт. Размеры и якорь самого виджета не меняются.
+    let warmup = if cfg!(windows) { 1.0 } else { 0.0 };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([
             theme::WINDOW_W + 2.0 * theme::PAD_X,
-            theme::PAD_TOP + theme::WIDGET_H + theme::PAD_BOTTOM,
+            theme::PAD_TOP + theme::WIDGET_H + theme::PAD_BOTTOM + warmup,
         ])
         .with_transparent(true)
         .with_decorations(false)

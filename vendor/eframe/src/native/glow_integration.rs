@@ -799,6 +799,11 @@ impl GlowWinitRunning<'_> {
             integration.egui_ctx.request_repaint_after_for(Duration::from_millis(100), viewport_id);
         }
 
+        let guard_size = cfg!(target_os = "windows")
+            && viewport_id == ViewportId::ROOT
+            && viewport.builder.transparent == Some(true);
+        let mut frame_size = None;
+        let mut skipped_swap = false;
         if context_ready {
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
             let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
@@ -870,7 +875,15 @@ impl GlowWinitRunning<'_> {
                     )
                 })?;
 
-                gl_surface.swap_buffers(context)?;
+                // Команды окна применяются ниже. До swap мог измениться сам клиентский размер.
+                if guard_size {
+                    frame_size = Some(screen_size_in_pixels);
+                    let actual: [u32; 2] = window.inner_size().into();
+                    skipped_swap = actual.contains(&0) || actual != screen_size_in_pixels;
+                }
+                if !skipped_swap {
+                    gl_surface.swap_buffers(context)?;
+                }
                 frame_timer.resume();
             }
 
@@ -885,6 +898,19 @@ impl GlowWinitRunning<'_> {
 
         glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
 
+        // На Windows RepaintNow даёт один синхронный проход до доставки WM_SIZE.
+        let mut repaint_resize = false;
+        if let Some(size) = frame_size
+            && let Some(viewport) = glutin.viewports.get_mut(&viewport_id)
+            && viewport.window.as_ref().is_some_and(|w| w.id() == window_id)
+        {
+            let actual: [u32; 2] = window.inner_size().into();
+            if !actual.contains(&0) && (skipped_swap || actual != size) {
+                viewport.pending_resize = true;
+                repaint_resize = true;
+            }
+        }
+
         integration.report_frame_time(frame_timer.total_time_sec()); // don't count auto-save time as part of regular frame time
 
         integration.maybe_autosave(app.as_mut(), Some(&window));
@@ -893,6 +919,8 @@ impl GlowWinitRunning<'_> {
 
         if integration.should_close() {
             Ok(EventResult::CloseRequested)
+        } else if repaint_resize {
+            Ok(EventResult::RepaintNow(window_id))
         } else {
             Ok(EventResult::Wait)
         }

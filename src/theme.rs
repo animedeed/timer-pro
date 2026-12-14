@@ -164,8 +164,12 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-pub const ANIM_MENU_OPEN: f32 = 0.41;
-pub const ANIM_MENU_CLOSE: f32 = 0.21;
+pub const ANIM_MENU_OPEN: f32 = 0.90;
+pub const ANIM_MENU_CLOSE: f32 = 0.58;
+pub const ANIM_NOTES_CLOSE: f32 = 0.70;
+pub const ANIM_REVEAL_TURN: f32 = 0.04;
+pub const ANIM_REVEAL_MAX_STEP: f32 = 1. / 30.;
+pub const ANIM_REVEAL_PAUSE: f32 = 0.10;
 pub const ANIM_MUSIC_SHOW: f32 = 0.20;
 pub const ANIM_MUSIC_HIDE: f32 = 0.15;
 pub const ANIM_MUSIC_RESIZE: f32 = 0.18;
