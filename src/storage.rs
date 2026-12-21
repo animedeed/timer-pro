@@ -18,7 +18,7 @@ pub fn get_default_path() -> PathBuf {
     if let Some(dir) = TEST_PROFILE.get() {
         return dir.clone();
     }
-    directories::ProjectDirs::from("com", "myname", "TimerPro")
+    directories::ProjectDirs::from("com", "myname", "TimerProWave2")
         .map(|dirs| dirs.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -43,7 +43,7 @@ pub fn save_config(config: &AppConfig) {
     let dir = get_default_path();
     fs::create_dir_all(&dir).ok();
     if let Ok(json) = serde_json::to_string_pretty(config) {
-        fs::write(dir.join(CONFIG_FILE), json).ok();
+        write_json_atomically(&dir.join(CONFIG_FILE), &json).ok();
     }
 }
 
@@ -62,7 +62,7 @@ pub fn save_state(state: &AppState, custom_path: Option<&PathBuf>) {
         fs::create_dir_all(dir).ok();
     }
     if let Ok(json) = serde_json::to_string_pretty(state) {
-        fs::write(path, json).ok();
+        write_json_atomically(&path, &json).ok();
     }
 }
 
@@ -72,6 +72,24 @@ pub fn state_file_path(custom_path: Option<&PathBuf>) -> PathBuf {
     TEST_PROFILE.get().or(custom_path).cloned().unwrap_or_else(get_default_path).join(DATA_FILE)
 }
 
+
+pub fn gui_profile_lock() -> Option<std::fs::File> {
+    let dir = get_default_path();
+    fs::create_dir_all(&dir).ok()?;
+    let lock = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(dir.join("wave-gui.lock")).ok()?;
+    lock.try_lock().ok()?;
+    Some(lock)
+}
+fn write_json_atomically(path:&std::path::Path,json:&str)->std::io::Result<()> {
+    use std::io::Write;
+    let temp=path.with_extension(format!("json.{}.tmp",std::process::id()));
+    let mut file=fs::File::create(&temp)?;
+    file.write_all(json.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp,path)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

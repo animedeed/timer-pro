@@ -41,11 +41,11 @@ macro_rules! palette {
 }
 
 palette! {
-    BLOCK_BG = rgb(0x19, 0x19, 0x27), rgb(0xf9, 0xfa, 0xf5);
+    BLOCK_BG = rgb(0x1c, 0x1c, 0x2c), rgb(0xf9, 0xfa, 0xf5);
     BLOCK_STROKE = rgba(0xFF, 0xFF, 0xFF, 0x0F), rgba(0x00, 0x00, 0x00, 0x17);
     SURFACE_1 = rgb(0x24, 0x24, 0x35), rgb(0xeb, 0xf0, 0xec);
-    SURFACE_2 = rgb(0x24, 0x24, 0x35), rgb(0xeb, 0xf0, 0xec);
-    SURFACE_3 = rgb(0x33, 0x32, 0x49), rgb(0xdc, 0xe7, 0xdf);
+    SURFACE_2 = rgb(0x29, 0x29, 0x3e), rgb(0xeb, 0xf0, 0xec);
+    SURFACE_3 = rgb(0x39, 0x37, 0x53), rgb(0xdc, 0xe7, 0xdf);
     SURFACE_SUNKEN = rgb(0x20, 0x20, 0x30), rgb(0xed, 0xf2, 0xed);
     LINE = rgba(0xFF, 0xFF, 0xFF, 0x14), rgba(0x00, 0x00, 0x00, 0x14);
     TEXT_PRIMARY = rgb(0xf8, 0xf6, 0xff), rgb(0x15, 0x2e, 0x32);
@@ -112,17 +112,23 @@ pub const SWATCHES: [[u8; 3]; 8] = [
 
 // ---------------------------------------------------------------- размеры
 
-pub const WINDOW_W: f32 = 350.0;
-pub const WIDGET_H: f32 = 64.0;
+pub const WINDOW_W: f32 = 424.0;
+#[cfg(test)]
+pub const WIDGET_H: f32 = 137.0;
 /// Плашка «Сейчас играет» чуть уже виджета и стоит по его центру: её края
 /// совпадают с внутренним отступом виджета (12 px) и с треком вкладок меню.
-pub const MUSIC_W: f32 = 326.0;
-pub const MUSIC_H: f32 = 82.0;
+#[cfg(test)]
+pub const MUSIC_W: f32 = 374.0;
+#[cfg(test)]
+pub const MUSIC_H: f32 = 94.0;
+#[cfg(test)]
 pub const MUSIC_MINI_H: f32 = 32.0;
 /// v2: самая длинная вкладка, «Система», занимает 531 px.
+#[cfg(test)]
 pub const MENU_H: f32 = 540.0;
 /// Панель заметок сбоку от виджета — той же ширины. Высота — от виджета
 /// до дальнего края меню настроек (считается в app.rs).
+#[cfg(test)]
 pub const NOTES_W: f32 = WINDOW_W;
 /// Зазор между блоками настраивается в «Опциях» в этих пределах:
 /// не впритык и не слишком далеко.
@@ -139,7 +145,7 @@ pub const PAD_BOTTOM: f32 = 0.0;
 pub fn block_radius() -> u8 { if is_light() { 17 } else { 23 } }
 pub fn key_radius() -> u8 { if is_light() { 11 } else { 18 } }
 pub fn theme_accent(light: bool) -> [u8; 3] {
-    if light { [0, 110, 98] } else { [210, 174, 255] }
+    if light { [0, 110, 98] } else { [255, 164, 119] }
 }
 pub const RADIUS_BTN_LG: u8 = 10;
 pub const RADIUS_CTRL: u8 = 8;
@@ -165,7 +171,9 @@ pub fn ease_out(t: f32) -> f32 {
 }
 
 pub const ANIM_MENU_OPEN: f32 = 0.90;
+#[cfg(test)]
 pub const ANIM_MENU_CLOSE: f32 = 0.58;
+#[cfg(test)]
 pub const ANIM_NOTES_CLOSE: f32 = 0.70;
 pub const ANIM_REVEAL_TURN: f32 = 0.04;
 pub const ANIM_REVEAL_MAX_STEP: f32 = 1. / 30.;
@@ -180,17 +188,25 @@ pub const ANIM_TOGGLE: f32 = 0.15;
 pub const ANIM_ROW_ADD: f32 = 0.18;
 pub const ANIM_ROW_FADE: f32 = 0.12;
 pub const ANIM_ROW_COLLAPSE: f32 = 0.15;
+#[cfg(test)]
 pub const ANIM_PROGRESS: f32 = 0.25;
 /// Плашка доезжает до места после перетаскивания; меню сдвигается следом.
+#[cfg(test)]
 pub const ANIM_MUSIC_SNAP: f32 = 0.20;
 pub const ANIM_MENU_SHIFT: f32 = 0.18;
 
 // v2: перемотка, бегущая строка, поле горячей клавиши.
+#[cfg(test)]
 pub const ANIM_SEEK_ENTER: f32 = 0.12;
+#[cfg(test)]
 pub const ANIM_SEEK_LEAVE: f32 = 0.15;
+#[cfg(test)]
 pub const ANIM_SEEK_GRAB: f32 = 0.08;
+#[cfg(test)]
 pub const ANIM_SEEK_CLICK: f32 = 0.15;
+#[cfg(test)]
 pub const ANIM_TIME_LABEL_IN: f32 = 0.12;
+#[cfg(test)]
 pub const ANIM_TIME_LABEL_OUT: f32 = 0.15;
 /// После отпускания подпись времени держится, потом сменяется исполнителем.
 pub const SEEK_LABEL_HOLD: f32 = 0.80;
@@ -198,9 +214,13 @@ pub const MARQUEE_SPEED: f32 = 30.0;
 pub const MARQUEE_START_PAUSE: f32 = 1.2;
 pub const MARQUEE_END_PAUSE: f32 = 1.0;
 pub const MARQUEE_RETURN: f32 = 0.30;
+#[cfg(test)]
 pub const MARQUEE_FADE: f32 = 16.0;
+#[cfg(test)]
 pub const ANIM_EDGE_FADE: f32 = 0.12;
+#[cfg(test)]
 pub const ANIM_HINT_ROW_IN: f32 = 0.18;
+#[cfg(test)]
 pub const ANIM_HINT_ROW_OUT: f32 = 0.15;
 /// Конфликт с системой виден 2,5 с, затем поле возвращается к прежнему значению.
 pub const HOTKEY_SYSTEM_CONFLICT_HOLD: f32 = 2.5;

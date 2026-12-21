@@ -682,7 +682,29 @@ pub fn tray_icon_rgba(size: u32, disc: Color32, ink: Color32) -> Vec<u8> {
 
 /// Идентификатор приложения для Windows: без него система не показывает
 /// уведомления обычных (не из Store) программ.
-pub const APP_ID: &str = "TimerPro.Widget";
+pub const APP_ID: &str = "TimerProWave2.Widget";
+pub const WINDOW_TITLE:&str="Timer Pro 2 · Волна";
+
+#[cfg(windows)]
+pub fn wake_message()->u32{
+    use windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+    use windows::core::w;
+    static MESSAGE:std::sync::OnceLock<u32>=std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(||unsafe{RegisterWindowMessageW(w!("TimerProWave2.Widget.ShowExisting.1"))})
+}
+#[cfg(windows)]
+pub fn show_running_instance(){
+    use windows::Win32::{Foundation::{WPARAM,LPARAM},UI::WindowsAndMessaging::{FindWindowW,PostMessageW}};
+    use windows::core::{PCWSTR,HSTRING};
+    let msg=wake_message();
+    if msg==0{return;}
+    let wide=HSTRING::from(WINDOW_TITLE);
+    if let Ok(hwnd)=unsafe{FindWindowW(PCWSTR::null(),&wide)}{
+        let _=unsafe{PostMessageW(Some(hwnd),msg,WPARAM(0),LPARAM(0))};
+    }
+}
+#[cfg(not(windows))]
+pub fn show_running_instance(){}
 
 /// Регистрирует программу как источник уведомлений: идентификатор процесса и
 /// запись в реестре пользователя с названием и иконкой. Вызывать до создания окон.
@@ -718,7 +740,7 @@ pub fn register_app_identity() {
             );
         }
     };
-    set("DisplayName", "Timer Pro");
+    set("DisplayName", "Timer Pro 2 · Волна");
     set("IconUri", &icon_path.display().to_string());
 
     // Одной записи в реестре Windows мало: уведомления обычной программы
@@ -742,7 +764,7 @@ fn ensure_start_menu_shortcut() -> windows::core::Result<()> {
     let Some(appdata) = std::env::var_os("APPDATA") else { return Ok(()) };
     let programs = std::path::PathBuf::from(appdata).join("Microsoft").join("Windows").join("Start Menu").join("Programs");
     let _ = std::fs::create_dir_all(&programs);
-    let lnk = programs.join("Timer Pro.lnk");
+    let lnk = programs.join("Timer Pro 2 Волна.lnk");
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

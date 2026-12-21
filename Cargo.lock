@@ -3788,8 +3788,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "timer_pro"
-version = "0.4.1"
+name = "timer_pro_wave"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "directories",

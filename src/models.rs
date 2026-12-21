@@ -71,6 +71,11 @@ pub struct AppConfig {
     pub notes_sort: NotesSort,
     /// Светлая тема вместо тёмной.
     pub light_theme: bool,
+    pub wave_layout: crate::app::wave_workspace::LayoutPrefs,
+    pub wave_compact: bool,
+    pub wave_docked: bool,
+    pub wave_pin: Option<u64>,
+    pub wave_note_links: std::collections::BTreeMap<u64,u64>,
 }
 
 fn deserialize_quick_seconds<'de, D>(deserializer: D) -> Result<[u64; 4], D::Error>
@@ -110,13 +115,13 @@ impl Default for AppConfig {
             widget_pos_px: None,
             music_enabled: true,
             music_glow: false,
-            music_hide_idle: true,
+            music_hide_idle: false,
             music_pause_on_alarm: true,
             music_resume_on_focus: false,
             music_above: false,
-            block_gap: 6.0,
+            block_gap: 8.0,
             notify_enabled: true,
-            hotkeys_enabled: true,
+            hotkeys_enabled: false,
             hotkeys: crate::system::Bindings::default(),
             tray_enabled: true,
             close_to_tray: true,
@@ -124,6 +129,11 @@ impl Default for AppConfig {
             voice_device: None,
             notes_sort: NotesSort::default(),
             light_theme: false,
+            wave_layout: Default::default(),
+            wave_compact: false,
+            wave_docked: false,
+            wave_pin: None,
+            wave_note_links: Default::default(),
         }
     }
 }

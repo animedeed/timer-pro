@@ -1,6 +1,8 @@
 //! Подсветка плашки. Поток захвата передаёт интерфейсу только время импульса.
 use crate::media::Snapshot;
-use eframe::egui::{self, Color32, Rect, Ui};
+use eframe::egui;
+#[cfg(test)]
+use eframe::egui::{Color32, Rect, Ui};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -10,6 +12,7 @@ pub struct MusicGlow {
     #[cfg(windows)]
     exclusive: std::sync::Arc<std::sync::Mutex<()>>,
     pulse: Option<(Instant, f32)>,
+    alternate: bool,
     playing: bool,
     faded_at: Option<Instant>,
 }
@@ -169,6 +172,7 @@ impl MusicGlow {
                         initial,
                     )
                 });
+                self.alternate = !self.alternate;
                 self.pulse = Some((instant, from));
             }
         } else {
@@ -180,7 +184,21 @@ impl MusicGlow {
     #[cfg(not(windows))]
     pub fn sync(&mut self, _: &egui::Context, _: bool, _: Option<&Snapshot>) {}
 
+    // Expose the signal without coupling the new widget to the classic player surface.
+    pub fn recent_real_beat(&self)->bool{
+        self.playing&&self.pulse.is_some_and(|(at,_)|at.elapsed()<Duration::from_secs(3))
+    }
+    pub fn wave_direction(&self,preview:Option<Duration>)->f32{
+        let right=preview.map_or(self.alternate,|dt| (dt.as_millis()/500)%2==0);
+        if right {1.} else {-1.}
+    }
+    pub fn wave_energy(&self, preview:Option<Duration>)->f32{
+        if let Some(dt)=preview {return envelope((dt.as_millis()%500) as f32/1000.,0.);}
+        self.pulse.map_or(0.,|(at,from)|envelope(at.elapsed().as_secs_f32(),from))
+    }
+
     /// Полный фон плеера; вызывается до отрисовки его содержимого.
+    #[cfg(test)]
     pub fn backdrop(
         &self,
         ui: &Ui,
@@ -239,11 +257,14 @@ impl MusicGlow {
 }
 
 // На концах шаг по углу, иначе первый отрезок скругления выглядит прямым.
+#[cfg(test)]
 const CAP: usize = 20;
+#[cfg(test)]
 const STEPS: usize = 192;
 const PULSE_SECS: f32 = 0.4;
 
 // Полосы заполняют вогнутый волнистый контур без отсечения свечения.
+#[cfg(test)]
 fn backdrop_mesh(
     rect: Rect,
     accent: Color32,
@@ -382,11 +403,13 @@ fn backdrop_mesh(
     mesh
 }
 
+#[cfg(test)]
 fn decay(seconds: f32) -> f32 {
     let v = (1. - seconds / 0.65).clamp(0., 1.);
     v * v * (3. - 2. * v)
 }
 
+#[cfg(test)]
 fn schedule_frame(ui: &Ui, delay_ms: u64) {
     // egui 0.36 вычитает predicted_dt из задержки. Без поправки получаем
     // непрерывные перерисовки даже для короткого подъёма яркости.

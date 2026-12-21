@@ -30,6 +30,8 @@ pub struct Reminder {
     /// Разовое напоминание уже сработало (заметка «просрочена», пока не выполнена).
     #[serde(default)]
     pub fired: bool,
+    #[serde(default,skip_serializing_if="String::is_empty")]
+    pub message: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -54,6 +56,8 @@ pub struct Note {
     #[serde(skip_serializing)]
     pub folder: Option<u64>,
     pub reminder: Option<Reminder>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub second_reminder: Option<Reminder>,
     pub created: NaiveDateTime,
     pub done_at: Option<NaiveDateTime>,
 }
@@ -69,6 +73,7 @@ impl Default for Note {
             folders: Vec::new(),
             folder: None,
             reminder: None,
+            second_reminder: None,
             created: now(),
             done_at: None,
         }
@@ -109,7 +114,7 @@ impl Note {
 
     /// Разовое напоминание сработало, а заметка не выполнена.
     pub fn overdue(&self) -> bool {
-        !self.done && self.reminder.as_ref().is_some_and(|r| r.fired)
+        !self.done && [self.reminder.as_ref(),self.second_reminder.as_ref()].into_iter().flatten().any(|r|r.fired)
     }
 
     pub fn set_done(&mut self, done: bool) {
@@ -233,7 +238,7 @@ pub fn next_after(at: NaiveDateTime, repeat: Repeat, now: NaiveDateTime) -> Naiv
 
 impl Reminder {
     pub fn new(at: NaiveDateTime, repeat: Repeat) -> Self {
-        Self { at, repeat, fired: false }
+        Self { at, repeat, fired: false, message:String::new() }
     }
 
     pub fn due(&self, now: NaiveDateTime) -> bool {

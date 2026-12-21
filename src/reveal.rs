@@ -1,9 +1,10 @@
-//! Плашка вытягивается из видимого края, отделяется и раскрывается.
+//! Плашка вытягивается из видимого края и раскрывается. Связь с плиткой рисует wave_panels.
 //! Поля сразу размечаются в конечном размере — их текст не растягивается.
 use crate::{kit, theme as t};
-use eframe::egui::{
-    self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
-};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Ui, UiBuilder, Vec2};
+#[cfg(test)]
+use eframe::egui::{Stroke, StrokeKind};
+#[cfg(test)]
 use egui_phosphor::regular as ph;
 
 fn span(p: f32, from: f32, to: f32) -> f32 {
@@ -32,6 +33,7 @@ pub struct Motion {
     last_frame: Option<f64>,
     pending_time: f32,
     opening: bool,
+    open_time: f32,
 }
 
 impl Motion {
@@ -39,12 +41,36 @@ impl Motion {
         self.phase == 0.
     }
 
+    pub(crate) fn at_target(&self, open: bool) -> bool {
+        self.phase == if open { 1. } else { 0. }
+    }
+
     pub fn advance(&mut self, ctx: &egui::Context, open: bool, close_time: f32) -> f32 {
         ctx.input(|i| self.tick(i.time, i.predicted_dt, open, close_time));
-        if self.phase != if open { 1. } else { 0. } {
+        if !self.at_target(open) {
             ctx.request_repaint();
         }
         self.phase
+    }
+
+    pub fn settle(&mut self, open: bool) -> f32 {
+        self.phase = if open { 1. } else { 0. };
+        self.opening = open;
+        self.speed = 0.;
+        self.pending_time = 0.;
+        self.last_frame = None;
+        self.phase
+    }
+
+    pub fn advance_timed(
+        &mut self,
+        ctx: &egui::Context,
+        open: bool,
+        open_time: f32,
+        close_time: f32,
+    ) -> f32 {
+        self.open_time = open_time;
+        self.advance(ctx, open, close_time)
     }
 
     fn tick(&mut self, time: f64, predicted_dt: f32, open: bool, close_time: f32) {
@@ -55,7 +81,7 @@ impl Motion {
             .map_or(first_step, |last| (time - last).max(0.) as f32);
         let turning = self.opening != open;
         self.opening = open;
-        if self.phase == if open { 1. } else { 0. } {
+        if self.at_target(open) {
             self.pending_time = 0.;
             return;
         }
@@ -73,7 +99,11 @@ impl Motion {
 
     fn step(&mut self, dt: f32, open: bool, close_time: f32) {
         let target_speed = if open {
-            1. / t::ANIM_MENU_OPEN
+            1. / if self.open_time > 0. {
+                self.open_time
+            } else {
+                t::ANIM_MENU_OPEN
+            }
         } else {
             -1. / close_time
         };
@@ -97,6 +127,7 @@ pub struct Origin {
 }
 
 impl Origin {
+    #[cfg(test)]
     pub fn menu(parent: Rect, up: bool, wave: bool) -> Self {
         let axis = vec2(0., if up { -1. } else { 1. });
         // Свободные 16 точек плеера отведены под волну. Основание капли
@@ -108,6 +139,7 @@ impl Origin {
         }
     }
 
+    #[cfg(test)]
     pub fn notes(widget: Rect, right: bool) -> Self {
         let axis = vec2(if right { 1. } else { -1. }, 0.);
         Self {
@@ -116,6 +148,7 @@ impl Origin {
         }
     }
 
+    #[cfg(test)]
     pub fn menu_stack(widget: Rect, player: Option<Rect>, up: bool, action_x: f32) -> Self {
         let mut edge = Self::menu(widget, up, false);
         if let Some(player) = player {
@@ -134,26 +167,36 @@ impl Origin {
         edge
     }
 
+    // У панели «Обложки» корень находится на грани конкретной видимой плитки.
+    pub(crate) fn attached(point: Pos2, axis: Vec2) -> Self {
+        Self {
+            root: point - axis * 2.,
+            axis,
+        }
+    }
+
     fn sideways(self) -> bool {
         self.axis.x != 0.
     }
 }
 
-struct Reveal {
-    shell: Rect,
+pub(crate) struct Reveal {
+    pub(crate) shell: Rect,
     label_y: f32,
+    #[cfg(test)]
     tint: f32,
     title: f32,
     content: f32,
 }
 
 impl Reveal {
-    fn at(full: Rect, origin: Origin, p: f32) -> Self {
+    pub(crate) fn at(full: Rect, origin: Origin, p: f32) -> Self {
         let p = p.clamp(0., 1.);
         let side = origin.sideways();
         let travel = span(p, 0., 0.32);
         let pill = span(p, 0.10, 0.36);
-        let across = unroll(p, 0.29, 0.88);
+        // Шапка должна уже помещаться, когда становятся читаемы надписи.
+        let across = unroll(p, 0.27, if side { 0.72 } else { 0.68 });
         let height = unroll(p, 0.28, 1.);
         let diameter = (8. + 20. * span(p, 0., 0.21)).min(full.width().min(full.height()));
         let w = egui::lerp(diameter..=full.width().min(136.), pill);
@@ -183,6 +226,7 @@ impl Reveal {
         Self {
             shell,
             label_y: capsule.center().y,
+            #[cfg(test)]
             tint: 1. - span(p, 0.14, 0.43),
             title: span(p, 0.26, 0.34) * (1. - span(p, 0.45, 0.57)),
             content: span(p, 0.55, 0.84),
@@ -191,6 +235,7 @@ impl Reveal {
 }
 
 // Шейка остаётся видимой в начале раскрытия подписи и сходится при обратном ходе.
+#[cfg(test)]
 fn bridge(ui: &Ui, origin: Origin, drop: Rect, p: f32, fill: Color32) {
     let length = (drop.center() - origin.root).dot(origin.axis);
     let release = 1. - span(p, 0.23, 0.39);
@@ -229,6 +274,7 @@ fn bridge(ui: &Ui, origin: Origin, drop: Rect, p: f32, fill: Color32) {
     ui.painter().add(mesh);
 }
 
+#[cfg(test)]
 pub fn panel(
     ui: &mut Ui,
     full: Rect,
@@ -252,58 +298,84 @@ pub fn panel(
         Stroke::new(1., t::BLOCK_STROKE().gamma_multiply(span(p, 0.19, 0.40))),
         StrokeKind::Inside,
     );
-    if r.title > 0. {
-        let center = pos2(r.shell.center().x, r.label_y);
-        let text = kit::galley(ui, title, t::medium(13.), t::TEXT_PRIMARY());
-        let mark = if notes { 24. } else { 15. };
-        let left = center.x - (text.size().x + mark) / 2.;
-        let title_opacity = r.title * span(left - r.shell.left(), 8., 14.);
-        if title_opacity > 0. {
-            let mut label = ui.painter().with_clip_rect(r.shell);
-            label.multiply_opacity(title_opacity);
-            if notes {
-                label.text(
-                    pos2(left + 8., center.y),
-                    Align2::CENTER_CENTER,
-                    ph::NOTEPAD,
-                    t::icon(17., false),
-                    accent,
+    r.content_ui(
+        ui,
+        full,
+        p,
+        title,
+        notes.then_some(ph::NOTEPAD),
+        accent,
+        open,
+        if notes { "notes" } else { "menu" },
+    )
+}
+
+impl Reveal {
+    // Поля получают конечную ширину до начала анимации. Закрытая часть не обрабатывает ввод.
+    pub(crate) fn content_ui(
+        &self,
+        ui: &mut Ui,
+        full: Rect,
+        p: f32,
+        title: &str,
+        icon: Option<&'static str>,
+        accent: Color32,
+        open: bool,
+        id: &'static str,
+    ) -> Option<Ui> {
+        let r = self;
+        let radius = (r.shell.height().min(r.shell.width()) / 2.)
+            .min(t::block_radius() as f32)
+            .round();
+        if r.title > 0. {
+            let center = pos2(r.shell.center().x, r.label_y);
+            let text = kit::galley(ui, title, t::medium(13.), t::TEXT_PRIMARY());
+            let mark = if icon.is_some() { 24. } else { 15. };
+            let left = center.x - (text.size().x + mark) / 2.;
+            let title_opacity = r.title * span(left - r.shell.left(), 8., 14.);
+            if title_opacity > 0. {
+                let mut label = ui.painter().with_clip_rect(r.shell);
+                label.multiply_opacity(title_opacity);
+                if let Some(glyph) = icon {
+                    label.text(
+                        pos2(left + 8., center.y),
+                        Align2::CENTER_CENTER,
+                        glyph,
+                        t::icon(17., false),
+                        accent,
+                    );
+                } else {
+                    label.circle_filled(pos2(left + 3.5, center.y), 3.5, accent);
+                }
+                kit::paint_galley(
+                    &label,
+                    pos2(left + mark, center.y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    t::TEXT_PRIMARY(),
                 );
-            } else {
-                label.circle_filled(pos2(left + 3.5, center.y), 3.5, accent);
             }
-            kit::paint_galley(
-                &label,
-                pos2(left + mark, center.y),
-                Align2::LEFT_CENTER,
-                text,
-                t::TEXT_PRIMARY(),
-            );
         }
+        if r.content <= 0. {
+            return None;
+        }
+        // При росте вверх шапка следует за краем, чтобы отсечение не перечёркивало название.
+        let content_rect = full.translate(vec2(0., r.shell.top() - full.top()));
+        let mut content = ui.new_child(UiBuilder::new().max_rect(content_rect).id_salt(id));
+        let clip = if p < 1. {
+            r.shell
+                .shrink(radius * (1. - std::f32::consts::FRAC_1_SQRT_2))
+        } else {
+            r.shell.intersect(content_rect)
+        };
+        content.set_clip_rect(clip.intersect(ui.clip_rect()));
+        if p < 1. || !open {
+            let opacity = content.opacity();
+            content.disable();
+            content.set_opacity(opacity * r.content);
+        }
+        Some(content)
     }
-    if r.content <= 0. {
-        return None;
-    }
-    // При росте вверх шапка следует за краем, чтобы отсечение не перечёркивало название.
-    let content_rect = full.translate(vec2(0., r.shell.top() - full.top()));
-    let mut content = ui.new_child(UiBuilder::new().max_rect(content_rect).id_salt(if notes {
-        "notes"
-    } else {
-        "menu"
-    }));
-    let clip = if p < 1. {
-        r.shell
-            .shrink(radius as f32 * (1. - std::f32::consts::FRAC_1_SQRT_2))
-    } else {
-        full
-    };
-    content.set_clip_rect(clip.intersect(ui.clip_rect()));
-    if p < 1. || !open {
-        let opacity = content.opacity();
-        content.disable();
-        content.set_opacity(opacity * r.content);
-    }
-    Some(content)
 }
 
 #[cfg(test)]
@@ -353,14 +425,28 @@ mod tests {
                     let widget = Rect::from_min_size(Pos2::ZERO, vec2(t::WINDOW_W, t::WIDGET_H));
                     let gap = 11.;
                     let (origin, full, close) = if let Some(right) = side {
-                        let x = if right { widget.right() + gap } else { -gap - t::NOTES_W };
+                        let x = if right {
+                            widget.right() + gap
+                        } else {
+                            -gap - t::NOTES_W
+                        };
                         let y = if up { widget.bottom() - 700. } else { 0. };
-                        (Origin::notes(widget, right),
-                         Rect::from_min_size(pos2(x, y), vec2(t::NOTES_W, 700.)), t::ANIM_NOTES_CLOSE)
+                        (
+                            Origin::notes(widget, right),
+                            Rect::from_min_size(pos2(x, y), vec2(t::NOTES_W, 700.)),
+                            t::ANIM_NOTES_CLOSE,
+                        )
                     } else {
-                        let y = if up { -gap - t::MENU_H } else { widget.bottom() + gap };
-                        (Origin::menu_stack(widget, None, up, 175.),
-                         Rect::from_min_size(pos2(0., y), vec2(t::WINDOW_W, t::MENU_H)), t::ANIM_MENU_CLOSE)
+                        let y = if up {
+                            -gap - t::MENU_H
+                        } else {
+                            widget.bottom() + gap
+                        };
+                        (
+                            Origin::menu_stack(widget, None, up, 175.),
+                            Rect::from_min_size(pos2(0., y), vec2(t::WINDOW_W, t::MENU_H)),
+                            t::ANIM_MENU_CLOSE,
+                        )
                     };
                     let mut motion = Motion::default();
                     let mut window = widget;
@@ -373,7 +459,11 @@ mod tests {
                             turns += 1;
                         }
                         last_speed = motion.speed;
-                        let next = if open || !motion.hidden() { widget.union(full) } else { widget };
+                        let next = if open || !motion.hidden() {
+                            widget.union(full)
+                        } else {
+                            widget
+                        };
                         // Кадр до применения команды и повтор после округления позиции Windows.
                         for bounds in [window, next] {
                             let min_px = anchor + bounds.min.to_vec2() * dpi;
@@ -696,11 +786,9 @@ mod tests {
                         assert!((inner.max_rect().height() - full.height()).abs() < 0.001);
                         assert_eq!(inner.max_rect().width(), full.width());
                         if p < 1. {
-                            assert!(
-                                Reveal::at(full, origin, p)
-                                    .shell
-                                    .contains_rect(inner.clip_rect())
-                            );
+                            assert!(Reveal::at(full, origin, p)
+                                .shell
+                                .contains_rect(inner.clip_rect()));
                         }
                     } else {
                         assert!(p <= 0.55);

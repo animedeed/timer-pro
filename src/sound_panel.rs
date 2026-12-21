@@ -61,10 +61,12 @@ impl SoundPanel {
         self.motion.hidden()
     }
 
+    #[cfg(test)]
     pub fn wants_page(&self, menu_open: bool, sound: bool) -> bool {
         menu_open && sound == self.is_open()
     }
 
+    #[cfg(test)]
     pub fn page(&mut self, ctx: &egui::Context, menu_open: bool) -> (bool, f32) {
         if !menu_open {
             self.route = Route::Closed;

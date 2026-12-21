@@ -18,6 +18,7 @@ mod theme;
 mod timer_logic;
 mod voice;
 mod volume;
+mod wave_surface;
 mod sound_panel;
 
 use eframe::egui;
@@ -82,8 +83,17 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--voice-test") {
         let dir = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(|| ".".into());
-        if let Err(e) = voice::run_file_test(&dir) {
-            eprintln!("voice: {e}");
+        match voice::run_file_test(&dir) {
+            Ok(()) => if test_profile {
+                let _ = std::fs::write(storage::get_default_path().join("jarvis-vosk-ok.txt"),"Local Jarvis model and native recognition pipeline opened the test WAV.");
+            },
+            Err(e) => {
+                if test_profile {
+                    let _ = std::fs::write(storage::get_default_path().join("jarvis-vosk-error.txt"), &e);
+                }
+                eprintln!("voice: {e}");
+                std::process::exit(3);
+            }
         }
         return Ok(());
     }
@@ -107,12 +117,16 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    let Some(_wave_lock) = storage::gui_profile_lock() else {
+        if !test_profile{system::show_running_instance();}
+        return Ok(());
+    };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../resources/timer.png"))
         .unwrap_or_else(|_| egui::IconData::default());
 
     // Конфиг читаем до создания окна: в нём лежат сохранённая позиция
     // виджета и флаг "поверх всех окон".
-    let config = if test_profile {
+    let mut config = if test_profile {
         models::AppConfig {
             hotkeys_enabled: false,
             tray_enabled: false,
@@ -128,11 +142,14 @@ fn main() -> eframe::Result<()> {
     // В Windows первая смена размера поверхности OpenGL может занять сотни мс.
     // Один лишний пункт по высоте вынуждает sync_geometry выполнить её при
     // запуске, даже если плеер скрыт. Размеры и якорь самого виджета не меняются.
+    let wave_fixture = test_profile && std::env::args_os().any(|a| a == "--wave-preview");
+    if wave_fixture { config.music_enabled = true; config.music_hide_idle = false; }
+    let wave_height = wave_surface::MINI_BLOCK_H;
     let warmup = if cfg!(windows) { 1.0 } else { 0.0 };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([
             theme::WINDOW_W + 2.0 * theme::PAD_X,
-            theme::PAD_TOP + theme::WIDGET_H + theme::PAD_BOTTOM + warmup,
+            theme::PAD_TOP + wave_height + theme::PAD_BOTTOM + warmup,
         ])
         .with_transparent(true)
         .with_decorations(false)
@@ -142,6 +159,9 @@ fn main() -> eframe::Result<()> {
         .with_resizable(false)
         .with_icon(icon);
 
+    if wave_fixture {
+        viewport=viewport.with_taskbar(false).with_active(false);
+    }
     if config.always_on_top {
         viewport = viewport.with_always_on_top();
     }
@@ -156,8 +176,8 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Timer Pro",
+        system::WINDOW_TITLE,
         native_options,
-        Box::new(move |cc| Ok(Box::new(app::TimerApp::new(cc, config)))),
+        Box::new(move |cc| { let mut app=app::TimerApp::new(cc, config); if wave_fixture {app.wave_test_fixture();} Ok(Box::new(app)) }),
     )
 }
