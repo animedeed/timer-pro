@@ -48,6 +48,12 @@ impl CoverLayout {
          at(if self.date_right{x+actions+gap}else{x},pair,h,h)]
     }
 }
+pub(super) fn dock_anchor(a:Pos2,work:Rect,pp:f32)->Pos2{
+    let mut docked=mini_visible_anchor(a,work,pp);
+    docked.y=work.top();
+    docked
+}
+
 fn mini_visible_anchor(a:Pos2,work:Rect,pp:f32)->Pos2{
     let inset=(t::WINDOW_W-COVER_W)*0.5*pp;
     let left=work.left()-inset;
@@ -166,10 +172,11 @@ impl TimerApp{
             GrabMode::Window=>{
                 let mut a=g.anchor+delta;
                 if ended {
-                    if let Some(work)=wave_work_area(a){
+                    // На стыке мониторов выбираем экран по центру видимого острова.
+                    if let Some(work)=wave_work_area(a+vec2(t::WINDOW_W*0.5,MINI_BLOCK_H*0.5)*pp){
                         if a.y<=work.top()+14.*pp{
                             self.config.wave_docked=true;
-                            a=dock_anchor(work,pp,t::WINDOW_W);
+                            a=dock_anchor(a,work,pp);
                         }else{a=mini_visible_anchor(a,work,pp);}
                     }
                 }
@@ -224,8 +231,8 @@ impl TimerApp{
         let motion=self.wave.cover.snap.map(|(start,at)|(start,kit::tween(at,0.24))).filter(|(_,t)|*t<1.);
         if motion.is_some(){ctx.request_repaint();}else{self.wave.cover.snap=None;}
         let editing=self.wave.cover.editing;
-        if floating.is_none()&&motion.is_none()&&dock>0.001{
-            dock_links(root.painter(),slots,layout.music_right,dock,light,show_art);
+        if floating.is_none()&&motion.is_none(){
+            island_links(root.painter(),slots,layout.music_right,dock,light,show_art);
         }
         let mut order=[ART,TIME,ACTIONS,DATE];
         if let Some((i,_))=floating{order.swap(i,3);}

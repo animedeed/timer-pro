@@ -153,9 +153,6 @@ pub fn media_limits(work:Option<Rect>,anchor:Option<Pos2>,ppp:f32,docked:bool,st
         (a.y-(media+gap)*ppp>=w.top()-1.,a.y+(stack+media+gap)*ppp<=w.bottom()+1.)
     }else{(true,true)}
 }
-pub fn dock_anchor(work:Rect,ppp:f32,width:f32)->Pos2{
-    pos2((work.center().x-width*ppp/2.).max(work.left()).round(),work.top())
-}
 pub fn wave_settings(uri:&str){
     #[cfg(windows)] {
         if !matches!(uri,"ms-settings:network-wifi"|"ms-settings:bluetooth"){return;}
@@ -170,17 +167,14 @@ pub fn wave_settings(uri:&str){
 #[cfg(test)]
 mod tests{
     use super::*;
-    #[test] fn dock_respects_negative_coordinates_and_taskbar(){
-        let working=Rect::from_min_max(pos2(-1920.,42.),pos2(0.,1080.));
-        assert_eq!(dock_anchor(working,1.25,424.),pos2(-1225.,42.));
-    }
     #[test] fn geometry_finite_for_mini_and_music(){
         let ctx=egui::Context::default();
-        let out=ctx.run_ui(egui::RawInput::default(),|ui|{
+        let mut out=ctx.run_ui(egui::RawInput::default(),|ui|{
             for (w,h) in [(364.,55.),(424.,162.),(398.,102.)]{
                 wave_panel(ui.painter(),Rect::from_min_size(Pos2::ZERO,egui::vec2(w,h)),31,true,1.8,Color32::LIGHT_RED,true);
             }
         });
+        out.textures_delta.clear();
         assert!(!out.shapes.is_empty());
         for primitive in ctx.tessellate(out.shapes,out.pixels_per_point){
             if let egui::epaint::Primitive::Mesh(m)=primitive.primitive {

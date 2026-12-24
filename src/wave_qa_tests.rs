@@ -143,10 +143,18 @@ fn cover_silhouette_has_no_stroke_or_motion_at_rest(){
 fn mini_anchor_keeps_visible_tiles_on_negative_dpi_monitor(){
     let work=Rect::from_min_max(pos2(-1920.,-50.),pos2(0.,990.));
     for pp in [0.6,0.9375,1.25,1.875,2.5]{
+        for x in [-1710.,-1350.,-1050.]{
+            let expected=pos2(x,work.top());
+            let anchor=dock_anchor(pos2(x,217.),work,pp);
+            assert_eq!(anchor,expected);
+            assert_eq!(dock_anchor(anchor,work,pp),anchor);
+        }
         for p in [pos2(-2200.,-100.),pos2(-2.,980.)]{
             let a=mini_visible_anchor(p,work,pp);
             let visible=Rect::from_min_size(a+vec2((t::WINDOW_W-COVER_W)*0.5*pp,0.),vec2(COVER_W,MINI_BLOCK_H)*pp);
             assert!(work.expand(0.001).contains_rect(visible));
+            let docked=dock_anchor(p,work,pp);
+            assert_eq!(docked,pos2(a.x,work.top()));
         }
     }
 }
@@ -358,6 +366,35 @@ fn cover_input_with_real_egui_and_isolated_storage(){
     assert!(!app.config.voice_enabled&&app.voice.is_none());
     app.wave.alert=None;
 
+    // Действия над таймером не должны сбрасывать выбранную заметку.
+    let note=app.add_note("Задачи к уроку".into(),vec![],None);
+    app.open_note(note);
+    app.wave_go(Notes);
+    let timer=app.state.active_timers[0].id;
+    click_widget(&mut app,Id::new("note_link"));
+    assert_eq!(storage::load_config().wave_note_links.get(&timer),Some(&note));
+    click_widget(&mut app,Id::new("note_play"));
+    assert!(!app.state.active_timers[0].is_running());
+    click_widget(&mut app,Id::new("note_play"));
+    assert!(app.state.active_timers[0].is_running());
+    click_widget(&mut app,Id::new("note_link"));
+    assert!(!storage::load_config().wave_note_links.contains_key(&timer));
+    click_widget(&mut app,Id::new("note_start"));
+    let new_id=app.state.active_timers[0].id;
+    assert_ne!(new_id,timer);
+    assert_eq!(app.wave.note_choice,Some(new_id));
+    assert_eq!(storage::load_config().wave_note_links.get(&new_id),Some(&note));
+    assert!(app.state.active_timers[0].is_running());
+    click_widget(&mut app,Id::new("note_reminders"));
+    assert_eq!(app.wave.page,Some(Reminders));
+    app.wave_back();
+    assert_eq!(app.wave.page,Some(Notes));
+    click_widget(&mut app,Id::new("note_done"));
+    assert!(app.state.notes[0].done);
+    click_widget(&mut app,Id::new("note_done"));
+    assert!(!app.state.notes[0].done);
+    app.wave_home(None);
+
     // Обратный ход до появления содержимого и Escape после полного открытия.
     app.config.wave_layout.animate=true;
     app.wave.preview_radios();
@@ -525,7 +562,7 @@ fn lower_bridge_lands_inside_both_rounded_tiles_on_either_side(){
             let slots=CoverLayout{music_right:right,timer_top,date_right,..Default::default()}.slots(area,gap);
             for (sway,level) in [(-1.,1.),(1.,1.),(0.,0.),(0.7,0.4)]{
                 let light=CoverLight{level,phase:if sway<0.{2.48}else{0.827},beat:level,sway,tint:Color32::LIGHT_RED,light:false,color_on:true};
-                let mut out=ctx.run_ui(egui::RawInput::default(),|ui|dock_links(ui.painter(),slots,right,1.,light,true));
+                let mut out=ctx.run_ui(egui::RawInput::default(),|ui|island_links(ui.painter(),slots,right,1.,light,true));
                 out.textures_delta.clear();
                 let mesh=out.shapes.iter().rev().find_map(|s|if let egui::Shape::Mesh(m)=&s.shape{Some(m)}else{None}).unwrap();
                 assert!(mesh.is_valid());
@@ -561,6 +598,23 @@ fn lower_bridge_lands_inside_both_rounded_tiles_on_either_side(){
             }
         }}}}
     }
+}
+
+#[test]
+fn floating_links_keep_their_bridges_without_a_top_strip(){
+    let ctx=egui::Context::default();
+    let area=Rect::from_min_size(Pos2::ZERO,vec2(t::WINDOW_W,MINI_BLOCK_H));
+    let light=CoverLight{level:1.,phase:1.,beat:0.65,sway:0.5,tint:Color32::WHITE,light:false,color_on:true};
+    for right in [true,false] { for timer_top in [true,false] { for date_right in [true,false] {
+        let slots=CoverLayout{music_right:right,timer_top,date_right,..Default::default()}.slots(area,8.);
+        for art in [true,false] { for dock in [0.,0.5,1.] {
+            let mut out=ctx.run_ui(egui::RawInput::default(),|ui|island_links(ui.painter(),slots,right,dock,light,art));
+            out.textures_delta.clear();
+            let links=out.shapes.iter().filter(|s|matches!(s.shape,egui::Shape::Mesh(_))).count();
+            assert_eq!(links,if art{5}else{3});
+            assert_eq!(out.shapes.iter().any(|s|matches!(s.shape,egui::Shape::Rect(_))),dock>0.);
+        }}
+    }}}
 }
 
 #[test]

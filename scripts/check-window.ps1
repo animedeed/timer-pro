@@ -44,6 +44,17 @@ foreach($name in $expected){
     for($y=4;$y -lt $height;$y+=8){for($x=4;$x -lt $width;$x+=8){if($b.GetPixel($x,$y).A -ge 128){$opaque++}}}
     if($opaque -lt 100){throw "Empty frame $name"}
     $measure[$name]=@{W=$width;H=$height;Opaque=$opaque;Alpha=$b.GetPixel([int]($width*150/424),[int]($height*32/136)).A;Art=$b.GetPixel([int]($width*75/424),[int]($height*60/136)).A}
+    if($name -in @('blocks','docked','cover-right')){
+      $scale=$width/424.0
+      $joinX=if($name -eq 'cover-right'){274}else{150}
+      $neck=0
+      for($y=[int](16*$scale);$y -lt [int](53*$scale);$y++){
+        if($b.GetPixel([int]($joinX*$scale),$y).A -ge 160){$neck++}
+      }
+      if($neck -lt 3*$scale){throw "Нет боковой перемычки в $name"}
+      $measure[$name].BridgePixels=$neck
+      $measure[$name].Top=$b.GetPixel([int]($joinX*$scale),1).A
+    }
     if($name -in @('flyout-full','deck-full','hidden-side')){
       $neck=0
       if($name -eq 'deck-full'){
@@ -86,7 +97,7 @@ foreach($name in $expected){
 }
 foreach($n in 'blocks','user-75'){if($measure[$n].Edge -lt 2){throw "No silhouette in $n"}}
 foreach($n in 'player-paused','paused-75'){if($measure[$n].Edge -gt 1){throw "Unexpected underline in $n"}}
-if($measure.blocks.Alpha -ge 128 -or $measure.docked.Alpha -lt 128){throw 'Dock did not connect the tiles'}
+if($measure.blocks.Top -ge 128 -or $measure.docked.Top -lt 128){throw 'Неверная верхняя кромка в свободном или закреплённом режиме.'}
 if($measure.empty.Art -ge 128 -or $measure.'no-session'.Art -lt 128){throw 'No-session policy mismatch'}
 if($measure.expanded.H -lt 2*$measure.docked.H -or $measure.wifi.W -le $measure.docked.W){throw 'Missing deck or quick panel'}
 if($measure.'options-75'.H -ne $measure.'music-75'.H -or $measure.'options-75'.H -ne $measure.'theme-75'.H){throw 'Высота окна при переключении опций изменилась.'}

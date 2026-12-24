@@ -56,11 +56,13 @@ impl TimerApp{
                 self.drag_anchor_updated=true;
             }
         }
-        let work=self.anchor_px.or(self.initial_pos_px).and_then(|a|wave_work_area(a).map(|w|{
-            let a=if self.config.wave_docked{dock_anchor(w,pp,t::WINDOW_W)}else{a};
-            Rect::from_min_max(((w.min-a)/pp).to_pos2(),((w.max-a)/pp).to_pos2())
-        }))
-            .unwrap_or_else(||Rect::from_min_max(pos2(-700.,0.),pos2(1400.,800.)));
+        let work=self.anchor_px.or(self.initial_pos_px).and_then(|a|{
+            let center=a+vec2(t::WINDOW_W*0.5,MINI_BLOCK_H*0.5)*pp;
+            wave_work_area(center).map(|w|{
+                let a=if self.config.wave_docked{dock_anchor(a,w,pp)}else{a};
+                Rect::from_min_max(((w.min-a)/pp).to_pos2(),((w.max-a)/pp).to_pos2())
+            })
+        }).unwrap_or_else(||Rect::from_min_max(pos2(-700.,0.),pos2(1400.,800.)));
         let gap=self.config.block_gap.clamp(t::BLOCK_GAP_MIN,t::BLOCK_GAP_MAX);
         if let Some(q)=self.wave.quick{
             if ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)){self.wave_toggle_quick(q);}
@@ -245,9 +247,9 @@ impl TimerApp{
             Notes=>{
                 self.wave_note_actions(body,area);
                 let mut a=area;
-                if self.notes_expanded.is_some(){a.min.y+=78.;}
+                if self.notes_expanded.is_some(){a.min.y+=86.;}
                 self.draw_notes(body,a,accent);
-                if !self.notes_open{self.wave_home(None);}
+                if self.wave.page==Some(Notes) && !self.notes_open{self.wave_home(None);}
             }
             Options=>{
                 let mut header=body.new_child(UiBuilder::new().max_rect(area));

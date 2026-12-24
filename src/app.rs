@@ -609,7 +609,7 @@ mod panel_motion;
 mod wave_window;
 #[path="wave_workspace.rs"]
 pub(crate) mod wave_workspace;
-use wave_workspace::{WaveUi,Page,Quick};
+use wave_workspace::{WaveUi,Page,Quick,dock_anchor};
 pub struct TimerApp {
     wave: WaveUi,
     wave_preview: Option<(u8,Instant)>,
@@ -1888,9 +1888,12 @@ impl TimerApp {
         }
         let mut dock_moving=false;
         if self.config.wave_docked {
-            if let Some(work)=self.anchor_px.and_then(wave_work_area) {
-                let target=dock_anchor(work,ppp,t::WINDOW_W);
-                dock_moving=self.anchor_px.is_none_or(|a|a.distance(target)>=1.0);
+            if let Some((a,work))=self.anchor_px.and_then(|a|{
+                let center=a+vec2(t::WINDOW_W*0.5,MINI_BLOCK_H*0.5)*ppp;
+                wave_work_area(center).map(|w|(a,w))
+            }) {
+                let target=dock_anchor(a,work,ppp);
+                dock_moving=a.distance(target)>=1.0;
                 if dock_moving {self.anchor_px=Some(target);}
             }
         }
@@ -4993,20 +4996,29 @@ impl TimerApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);return;
                 }
                 if stage==1 {
+                    // Заведомо не по центру. Якорь и фактическое окно проверяются после закрепления.
+                    if let Some(work)=self.anchor_px.and_then(wave_work_area){
+                        let pp=ctx.pixels_per_point();
+                        let x=work.left()+(work.width()-t::WINDOW_W*pp)*0.32;
+                        self.anchor_px=Some(pos2(x.round(),work.top()+60.));
+                        self.drag_anchor_updated=true;
+                    }
                     self.wave_dock(ctx,true);
                     self.wave_preview=Some((2,Instant::now()));
                 } else if stage==3 {
                     let actual=self.anchor_px.and_then(|anchor|wave_work_area(anchor).map(|work|(anchor,work)));
                     let ok=actual.is_some_and(|(anchor,work)| {
-                        let expect=dock_anchor(work,ctx.pixels_per_point(),t::WINDOW_W);
-                        anchor.distance(expect)<2.0 && ctx.input(|i|i.viewport().outer_rect).is_some_and(|r| (r.min.to_vec2()*ctx.pixels_per_point()).to_pos2().distance(expect)<5.0)
+                        let pp=ctx.pixels_per_point();
+                        let expect=pos2((work.left()+(work.width()-t::WINDOW_W*pp)*0.32).round(),work.top());
+                        let local=self.surface.bounds.map_or(Vec2::ZERO,|r|-r.min.to_vec2());
+                        anchor.distance(expect)<2.0 && ctx.input(|i|i.viewport().outer_rect).is_some_and(|r| (r.min+local).distance((expect.to_vec2()/pp).to_pos2())<5.0/pp)
                     });
                     if ok {
                         self.wave_go(Page::Timers);
                         self.wave_preview=Some((4,Instant::now()));
                         return;
                     } else {
-                        let _=std::fs::write(profile.join("native-wave-error.txt"),"Expected a centered physical work-area anchor");
+                        let _=std::fs::write(profile.join("native-wave-error.txt"),"Expected the selected horizontal position at the top of the work area");
                     }
                     self.sync_and_save();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

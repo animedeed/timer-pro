@@ -1,6 +1,6 @@
 ﻿; Версия приходит из Cargo.toml через scripts\package.ps1.
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.0.1"
 #endif
 #define WaveExe "TimerPro2-Wave-MiniBlocks.exe"
 

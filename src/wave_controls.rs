@@ -313,46 +313,104 @@ impl TimerApp {
         self.save_to_disk();
     }
     pub(super) fn wave_note_actions(&mut self,ui:&mut Ui,area:Rect) {
-        let Some(id)=self.notes_expanded.filter(|id|self.note_index(*id).is_some()) else{return;};
+        let Some(id) = self.notes_expanded else { return };
+        let Some(index) = self.note_index(id) else { return };
         self.wave_reset_note_tools(id);
-        self.wave.last_note=Some(id);
-        let bar_rect=Rect::from_min_size(area.min,vec2(area.width(),73.));
-        ui.painter().rect_filled(bar_rect,14,t::SURFACE_2());
-        let mut bar=ui.new_child(UiBuilder::new().max_rect(bar_rect.shrink(5.)).id_salt("note_tools").layout(egui::Layout::top_down(egui::Align::Min)));
-        let timers:Vec<_>=self.state.active_timers.iter().map(|t|(t.id,t.name.clone())).collect();
-        if self.wave.note_choice.is_none_or(|i|!timers.iter().any(|(id,_)|*id==i)){
-            self.wave.note_choice=timers.iter().find(|(t,_)|self.config.wave_note_links.get(t)==Some(&id)).map(|(i,_)|*i).or_else(||self.shown_timer_id());
+        self.wave.last_note = Some(id);
+        let accent = accent_of(&self.config);
+        let note = &self.state.notes[index];
+        let done = note.done;
+        let reminders = usize::from(note.reminder.is_some()) + usize::from(note.second_reminder.is_some());
+        let bar = Rect::from_min_size(area.min, vec2(area.width(), 82.));
+        ui.painter().rect_filled(bar, 16, t::SURFACE_2());
+        let row = |x: f32, y: f32, width: f32| Rect::from_min_size(bar.min + vec2(x,y), vec2(width,32.));
+        let timers = &self.state.active_timers;
+        if self.wave.note_choice.is_none_or(|t| self.timer_index(t).is_none()) {
+            self.wave.note_choice = timers.iter().find(|t| self.config.wave_note_links.get(&t.id)==Some(&id))
+                .map(|t|t.id).or_else(||self.shown_timer_id());
         }
-        let title=self.wave.note_choice.and_then(|id|timers.iter().find(|(i,_)|*i==id)).map(|(_,n)|n.as_str()).unwrap_or("Нет активных таймеров");
-        bar.horizontal(|ui|{
-            let short:String=title.chars().take(17).collect();
-            egui::ComboBox::from_id_salt(("note_timer",id)).width((ui.available_width()-109.).max(95.)).selected_text(short).show_ui(ui,|ui|{
-                for (id,title) in &timers{
-                    let bound=self.config.wave_note_links.get(id).is_some();
-                    ui.selectable_value(&mut self.wave.note_choice,Some(*id),if bound{format!("Связан · {title}")}else{title.clone()});
-                }
-            });
-            if let Some(timer)=self.wave.note_choice{
-                let bound=self.config.wave_note_links.get(&timer)==Some(&id);
-                if ui.button(if bound{"Отвязать"}else{"Привязать"}).clicked(){
-                    self.wave_toggle_note_link(timer,id);
-                }
-            }
-        });
-        bar.horizontal(|ui|{
-            for (g,label,which) in [(ph::PLAY,"Новый таймер по заметке",0),(ph::BELL,"Напоминания",1),(ph::CHECK,"Отметить выполненной или вернуть в работу",2)]{
-                if !icon_button(ui,g,label).clicked(){continue;}
-                let i=self.note_index(id).unwrap();
-                match which{
-                    0=>{let name=self.state.notes[i].title.clone();self.add_timer(name,TimerMode::Timer(Duration::from_secs(self.config.quick_seconds[0])),true);
-                        if let Some(t)=self.state.active_timers.first(){self.config.wave_note_links.insert(t.id,id);self.wave.note_choice=Some(t.id);}self.save_to_disk();},
-                    1=>self.wave_go(Reminders),
-                    _=>{let done=self.state.notes[i].done;self.state.notes[i].set_done(!done);if !done{self.notes_done_open=true;}self.save_to_disk();}
-                }
-            }
-            let n=&self.state.notes[self.note_index(id).unwrap()];
-            if n.done{ui.label("Выполнено");}
-        });
-    }
 
+        let mut toggle = None;
+        let mut link = None;
+        if let Some(timer) = self.wave.note_choice.and_then(|t|self.timer_index(t)).map(|i|&timers[i]) {
+            let timer_id = timer.id;
+            let bound = self.config.wave_note_links.get(&timer_id).copied();
+            let linked = bound == Some(id);
+            fn name(t: &TimerInstance) -> &str { if !t.name.trim().is_empty() {
+                t.name.as_str()
+            } else if matches!(t.mode,TimerMode::Stopwatch) { "Секундомер" } else { "Таймер" } }
+            let digits = fmt_wave_time(timer.time_left().as_secs());
+            let control = row(8.,7.,32.);
+            let (glyph,action) = if timer.is_running() { (ph::PAUSE,"Пауза") }
+                else if timer.is_finished() { (ph::PLAY,"Запустить заново") }
+                else { (ph::PLAY,"Продолжить") };
+            if cover_button(ui,control,"note_play",glyph,action,16.,ButtonStyle::accent(accent,12),true).clicked(){
+                toggle=Some(timer_id);
+            }
+            let time = row(45.,7.,if digits.len()>5 { 84. } else { 60. });
+            kit::text(ui,time.left_center(),Align2::LEFT_CENTER,&digits,t::mono_medium(15.),t::TEXT_PRIMARY());
+            let link_width = if bound.is_some() && !linked { 102. } else { 88. };
+            let right = bar.width()-link_width-8.;
+            let picker = row(time.right()-bar.left()+3.,7.,right-(time.right()-bar.left())-9.);
+            let mut select=ui.new_child(UiBuilder::new().max_rect(picker).id_salt("note_timer_picker"));
+            select.spacing_mut().interact_size.y=32.;
+            let choice = egui::ComboBox::from_id_salt(("note_timer",id))
+                .width(picker.width()).truncate().selected_text(name(timer))
+                .show_ui(&mut select,|ui|{
+                    for t in timers{
+                        let state = match self.config.wave_note_links.get(&t.id) {
+                            Some(&n) if n==id => " · здесь",
+                            Some(_) => " · другая заметка",
+                            None => "",
+                        };
+                        let text=format!("{}  {}{}",fmt_wave_time(t.time_left().as_secs()),name(t),state);
+                        ui.selectable_value(&mut self.wave.note_choice,Some(t.id),text);
+                    }
+                });
+            choice.response.on_hover_text(name(timer));
+            let (label,hint) = if linked { ("Отвязать","Убрать связь с этой заметкой") }
+                else if bound.is_some(){ ("Перенести","Перенести таймер из другой заметки") }
+                else { ("Привязать","Связать таймер с этой заметкой") };
+            let style = if linked {ButtonStyle::accent_outline(accent,11)} else {ButtonStyle::accent(accent,11)};
+            if kit::button(ui,row(right,7.,link_width),Id::new("note_link"),
+                Content::Text{label,font:t::medium(13.)},style,true).on_hover_text(hint).clicked(){
+                link=Some(timer_id);
+            }
+        } else {
+            static_icon(ui,row(9.,7.,28.),ph::TIMER,18.,false,accent);
+            kit::text(ui,bar.min+vec2(43.,23.),Align2::LEFT_CENTER,"Нет активных таймеров",t::medium(14.),t::TEXT_SECONDARY());
+        }
+        let seconds = self.config.quick_seconds[0];
+        let new_label = format!("Таймер · {}",fmt_wave_time(seconds));
+        let reminder_label = if reminders==0 { "Напомнить".to_owned() } else {format!("Напоминания · {reminders}")};
+        let done_label = if done { "Вернуть" } else { "Готово" };
+        let button = |rect:Rect,key:&str,glyph:&str,label:&str,style:ButtonStyle| {
+            let response=kit::button(ui,rect,Id::new(key),Content::IconText{glyph,size:15.,fill:false,label,font:t::medium(12.5),gap:5.},style,true);
+            response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,label));
+            response
+        };
+        let new_width = 129.;
+        let end_width = 82.;
+        let start = button(row(8.,43.,new_width),"note_start",ph::PLUS,&new_label,ButtonStyle::accent(accent,11))
+            .on_hover_text("Запустить новый таймер по этой заметке").clicked();
+        let remind = button(row(new_width+14.,43.,bar.width()-new_width-end_width-28.),"note_reminders",
+            ph::BELL,&reminder_label,ButtonStyle::secondary_bright(11)).clicked();
+        let finish = button(row(bar.width()-end_width-8.,43.,end_width),"note_done",
+            if done {ph::ARROW_COUNTER_CLOCKWISE} else {ph::CHECK},done_label,ButtonStyle::secondary_bright(11)).clicked();
+        if let Some(timer)=toggle { self.toggle_timer(timer); }
+        if let Some(timer)=link { self.wave_toggle_note_link(timer,id); }
+        if start {
+            let title=self.state.notes[index].title.clone();
+            self.add_timer(title,TimerMode::Timer(Duration::from_secs(seconds)),true);
+            let timer=self.state.active_timers[0].id;
+            self.wave.note_choice=Some(timer);
+            self.wave_toggle_note_link(timer,id);
+        }
+        if remind { self.wave_go(Reminders); }
+        if finish {
+            self.state.notes[index].set_done(!done);
+            if !done {self.notes_done_open=true;}
+            self.save_to_disk();
+        }
+    }
 }

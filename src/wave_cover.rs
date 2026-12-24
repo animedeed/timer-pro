@@ -232,33 +232,34 @@ fn liquid_link(p:&egui::Painter,a:LinkEdge,b:LinkEdge,along_x:bool,span:LinkSpan
     p.add(egui::Shape::mesh(mesh));
 }
 
-fn dock_links(p:&egui::Painter,rects:[Rect;4],right:bool,k:f32,light:CoverLight,show_art:bool){
-    if k<=0.001{return}
+fn island_links(p:&egui::Painter,rects:[Rect;4],right:bool,dock:f32,light:CoverLight,show_art:bool){
     let [music,timer,tools,date]=rects;
     let (a,b)=if date.left()<tools.left(){(date,tools)}else{(tools,date)};
     let row=a.union(b);
     let timer_top=timer.top()<row.top();
     let top=if timer_top{timer}else{row};
-    let all=if show_art{music.union(top)}else{top};
-    p.rect_filled(Rect::from_min_size(all.min+vec2(4.,0.),vec2(all.width()-8.,3.*k)),0,island_face(light.light));
+    if dock>0.001 {
+        let all=if show_art{music.union(top)}else{top};
+        p.rect_filled(Rect::from_min_size(all.min+vec2(4.,0.),vec2(all.width()-8.,3.*dock)),0,island_face(light.light));
+    }
     let flow=light.lateral();
-    let row_dock=if timer_top{0.}else{k};
+    let row_dock=if timer_top{0.}else{dock};
     liquid_link(p,LinkEdge::side(a,true,row_dock),LinkEdge::side(b,false,row_dock),true,
-        LinkSpan::new(a.center().y+5.5*flow,13.+1.2*light.beat),k,light);
+        LinkSpan::new(a.center().y+5.5*flow,13.+1.2*light.beat),1.,light);
     for (r,sign) in [(a,-1.),(b,1.)]{
         let distance=(r.width()*0.15).min(21.);
         let x=r.center().x+sign*distance*flow;
         let (upper,lower)=if timer_top{(timer,r)}else{(r,timer)};
-        liquid_link(p,LinkEdge::row(upper,true),LinkEdge::row(lower,false),false,LinkSpan::new(x,14.+1.4*light.beat),k,light);
+        liquid_link(p,LinkEdge::row(upper,true),LinkEdge::row(lower,false),false,LinkSpan::new(x,14.+1.4*light.beat),1.,light);
     }
     if !show_art{return;}
     // Сбоку волна начинается только после угла. В самом углу значение u равно нулю.
     let mut art=music.shrink(cover_padding(p));
     art.max.y-=cover_depth(0.,light.phase,light.beat,light.level);
-    let cover=LinkEdge::side(art,!right,k);
+    let cover=LinkEdge::side(art,!right,dock);
     let adjacent=if right{b}else{a};
     let (upper,lower)=if timer_top{(timer,adjacent)}else{(adjacent,timer)};
-    for (tile,dock,bottom) in [(upper,k,false),(lower,0.,true)] {
+    for (tile,dock,bottom) in [(upper,dock,false),(lower,0.,true)] {
         let edge=LinkEdge::side(tile,right,dock);
         let (first,last)=if right{(edge,cover)}else{(cover,edge)};
         let span=if bottom{
@@ -266,7 +267,7 @@ fn dock_links(p:&egui::Painter,rects:[Rect;4],right:bool,k:f32,light:CoverLight,
         }else{
             LinkSpan::new(top.center().y+6.*flow,14.+1.4*light.beat)
         };
-        liquid_link(p,first,last,true,span,k,light);
+        liquid_link(p,first,last,true,span,1.,light);
     }
 }
 
