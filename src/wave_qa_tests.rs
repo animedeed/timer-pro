@@ -231,7 +231,7 @@ fn cover_input_with_real_egui_and_isolated_storage(){
     let click_widget=|app:&mut TimerApp,id:Id|{
         frame(app,vec![],Modifiers::NONE);
         let hit=ctx.read_response(id).expect("Кнопка не отрисована");
-        assert!(hit.enabled()&&hit.interact_rect.contains(hit.rect.center()));
+        assert!(hit.enabled()&&hit.interact_rect.contains(hit.rect.center()),"Кнопка {id:?}: {hit:?}");
         click(app,hit.rect.center());
     };
     let configure=|app:&mut TimerApp,pos:Pos2|{
@@ -350,6 +350,7 @@ fn cover_input_with_real_egui_and_isolated_storage(){
     frame(&mut app,vec![],Modifiers::NONE);
     assert!(matches!(app.wave.jarvis.line,Some(JarvisLine::Reply(_,true))));
     assert_eq!(app.state.active_timers.len(),1);
+    assert!(app.state.active_timers[0].is_running());
     assert_eq!(app.wave.alert,Some(reminder.clone()));
     app.receive_voice_event(&ctx,VoiceEvent::Listening(true));
     assert!(app.voice_feedback.is_none());
@@ -384,6 +385,9 @@ fn cover_input_with_real_egui_and_isolated_storage(){
     assert_ne!(new_id,timer);
     assert_eq!(app.wave.note_choice,Some(new_id));
     assert_eq!(storage::load_config().wave_note_links.get(&new_id),Some(&note));
+    assert!(!app.state.active_timers[0].is_running());
+    assert_eq!(app.state.active_timers[0].time_left(),Duration::from_secs(app.config.quick_seconds[0]));
+    click_widget(&mut app,Id::new("note_play"));
     assert!(app.state.active_timers[0].is_running());
     click_widget(&mut app,Id::new("note_reminders"));
     assert_eq!(app.wave.page,Some(Reminders));
@@ -393,6 +397,42 @@ fn cover_input_with_real_egui_and_isolated_storage(){
     assert!(app.state.notes[0].done);
     click_widget(&mut app,Id::new("note_done"));
     assert!(!app.state.notes[0].done);
+    app.wave_home(None);
+
+    // Ручное создание оставляет полный интервал до явного нажатия «Пуск».
+    app.wave_go(Timers);
+    click_widget(&mut app,Id::new("add_timer"));
+    let manual=app.state.active_timers[0].id;
+    assert_eq!(app.wave.page,Some(Timers));
+    let check_paused=|app:&TimerApp,seconds:u64|{
+        let timer=&app.state.active_timers[0];
+        assert!(!timer.is_running(),"Таймер запустился сразу после создания");
+        assert_eq!(timer.time_left(),Duration::from_secs(seconds));
+        let mut saved=storage::load_state(None).active_timers.remove(0);
+        assert_eq!(saved.id,timer.id);
+        saved.resume_after_load();
+        assert!(!saved.is_running());
+        assert_eq!(saved.time_left(),Duration::from_secs(seconds));
+    };
+    check_paused(&app,25*60);
+    // Время теста идёт быстрее, чем анимация появления строки.
+    app.row_born.remove(&manual);
+    frame(&mut app,vec![],Modifiers::NONE);
+    click_widget(&mut app,Id::new(("play",manual)));
+    assert!(app.state.active_timers[0].is_running());
+    click_widget(&mut app,Id::new(("play",manual)));
+    assert!(!app.state.active_timers[0].is_running());
+    click_widget(&mut app,Id::new(("preset",1usize)));
+    check_paused(&app,app.config.quick_seconds[1]);
+    click_widget(&mut app,Id::new("add_stopwatch"));
+    check_paused(&app,0);
+    app.wave_home(None);
+    app.wave_toggle_quick(Timer);
+    click_widget(&mut app,Id::new(("wave_quick_preset",2usize)));
+    check_paused(&app,app.config.quick_seconds[2]);
+    assert!(app.wave.quick.is_none());
+    click_widget(&mut app,Id::new("cover_run"));
+    assert!(app.state.active_timers[0].is_running());
     app.wave_home(None);
 
     // Обратный ход до появления содержимого и Escape после полного открытия.

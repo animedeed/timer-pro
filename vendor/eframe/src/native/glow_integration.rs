@@ -134,6 +134,7 @@ struct Viewport {
     /// Any not yet applied deltas for this viewport.
     pending_delta: TexturesDelta,
     pending_resize: bool,
+    swap_failures: u8,
 
     /// The user-callback that shows the ui.
     /// None for immediate viewports.
@@ -701,7 +702,12 @@ impl GlowWinitRunning<'_> {
             .clear_color(&self.integration.egui_ctx.global_style().visuals);
 
         let has_many_viewports = self.glutin.borrow().viewports.len() > 1;
-        let clear_before_update = !has_many_viewports; // HACK: for some reason, an early clear doesn't "take" on Mac with multiple viewports.
+        // У прозрачного острова нет прямой отрисовки OpenGL в update.
+        // Чистим его после update, чтобы не привязывать контекст ещё раз перед кадром.
+        let defer_clear = cfg!(target_os = "windows")
+            && viewport_id == ViewportId::ROOT
+            && self.glutin.borrow().viewports[&viewport_id].builder.transparent == Some(true);
+        let clear_before_update = !has_many_viewports && !defer_clear;
 
         let mut cleared = false;
         if is_visible && clear_before_update {
@@ -882,7 +888,20 @@ impl GlowWinitRunning<'_> {
                     skipped_swap = actual.contains(&0) || actual != screen_size_in_pixels;
                 }
                 if !skipped_swap {
-                    gl_surface.swap_buffers(context)?;
+                    match gl_surface.swap_buffers(context) {
+                        Ok(()) => viewport.swap_failures = 0,
+                        Err(err) if guard_size && viewport.swap_failures < 3 => {
+                            // После кратковременного отказа вывода оставляем окно и текстуры.
+                            // Следующий кадр заново проверит контекст и размер поверхности.
+                            viewport.swap_failures += 1;
+                            warn!("SwapBuffers: {err}, попытка {}", viewport.swap_failures);
+                            integration.egui_ctx.request_repaint_after_for(
+                                Duration::from_millis(100),
+                                viewport_id,
+                            );
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
                 }
                 frame_timer.resume();
             }
@@ -1261,6 +1280,7 @@ impl GlutinWindowContext {
                 actions_requested: Default::default(),
                 pending_delta: Default::default(),
                 pending_resize: false,
+                swap_failures: 0,
                 viewport_ui_cb: None,
                 gl_surface: None,
                 window: window.map(Arc::new),
@@ -1607,6 +1627,7 @@ fn initialize_or_update_viewport(
                 actions_requested: Default::default(),
                 pending_delta: Default::default(),
                 pending_resize: false,
+                swap_failures: 0,
                 viewport_ui_cb,
                 window: None,
                 egui_winit: None,

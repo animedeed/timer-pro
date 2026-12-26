@@ -930,11 +930,18 @@ impl TimerApp {
         self.save_to_disk();
     }
 
-    fn add_timer(&mut self, name: String, mode: TimerMode, start: bool) {
+    fn add_timer(&mut self, name: String, mode: TimerMode) -> u64 {
+        self.insert_timer(TimerInstance::new(name, mode))
+    }
+
+    fn start_new_timer(&mut self, name: String, mode: TimerMode) {
         let mut timer = TimerInstance::new(name, mode);
-        if start {
-            timer.toggle();
-        }
+        timer.toggle();
+        self.insert_timer(timer);
+    }
+
+    fn insert_timer(&mut self, timer: TimerInstance) -> u64 {
+        let start = timer.is_running();
         let id = timer.id;
         let breaks = is_break(&timer);
         self.state.active_timers.insert(0, timer);
@@ -944,6 +951,7 @@ impl TimerApp {
             self.resume_music_for_focus();
         }
         self.save_to_disk();
+        id
     }
 
     /// Play/pause. Истёкший таймер по play запускается заново с полного времени —
@@ -1499,11 +1507,11 @@ impl TimerApp {
             }
             VoiceCommand::AddTimer { secs, name } => {
                 let name = name.unwrap_or_else(|| "Таймер".into());
-                self.add_timer(name, TimerMode::Timer(Duration::from_secs(secs.max(1))), true);
+                self.start_new_timer(name, TimerMode::Timer(Duration::from_secs(secs.max(1))));
             }
             VoiceCommand::AddStopwatch { name } => {
                 let name = name.unwrap_or_else(|| "Секундомер".into());
-                self.add_timer(name, TimerMode::Stopwatch, true);
+                self.start_new_timer(name, TimerMode::Stopwatch);
             }
             VoiceCommand::PauseTimer => {
                 if let Some(id) = self.shown_timer_id() {
@@ -3392,14 +3400,14 @@ impl TimerApp {
         }
         y += 52.0 + 8.0;
 
-        // Пресеты: клик сразу создаёт и запускает таймер.
+        // Пресеты и произвольная длительность создают таймер на паузе.
         let chip_w = (w - 18.0) / 4.0;
         for (i, seconds) in self.config.quick_seconds.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(left + i as f32 * (chip_w + 6.0), y), vec2(chip_w, 28.0));
             let label = crate::presets::label(seconds);
             if kit::button(ui, r, Id::new(("preset", i)), Content::Text { label: &label, font: t::regular(12.0) }, ButtonStyle::chip(), true).clicked() {
                 let name=if self.new_name.trim().is_empty(){crate::presets::name(i,seconds)}else{self.new_name.trim().into()};
-                self.add_timer(name, TimerMode::Timer(Duration::from_secs(seconds)), true);
+                self.add_timer(name, TimerMode::Timer(Duration::from_secs(seconds)));
             }
         }
         y += 28.0 + 8.0;
@@ -3418,7 +3426,7 @@ impl TimerApp {
             add.on_hover_text("Задайте ненулевое время");
         } else if add.clicked() || enter {
             let name = if self.new_name.is_empty() { "Таймер".into() } else { self.new_name.clone() };
-            self.add_timer(name, TimerMode::Timer(Duration::from_secs(total_secs)), true);
+            self.add_timer(name, TimerMode::Timer(Duration::from_secs(total_secs)));
         }
         if kit::button(
             ui, sw_r, Id::new("add_stopwatch"),
@@ -3426,7 +3434,7 @@ impl TimerApp {
             ButtonStyle::secondary_bright(if t::is_light() { 18 } else { 12 }), true,
         ).clicked() {
             let name = if self.new_name.is_empty() { "Секундомер".into() } else { self.new_name.clone() };
-            self.add_timer(name, TimerMode::Stopwatch, true);
+            self.add_timer(name, TimerMode::Stopwatch);
         }
         y += 36.0 + 12.0;
 
@@ -4948,7 +4956,7 @@ impl TimerApp {
         self.config.primary_color=[145,132,217];
         self.config.automatic_accent=false;
         self.config.music_glow=true;
-        self.add_timer("Подготовка к уроку".into(),TimerMode::Timer(Duration::from_secs(1122)),true);
+        self.start_new_timer("Подготовка к уроку".into(),TimerMode::Timer(Duration::from_secs(1122)));
         self.wave.preview_radios();
         self.preview_cover_track();
     }
@@ -4974,6 +4982,12 @@ impl TimerApp {
         ctx.request_repaint_after(Duration::from_millis(30));
         let frame_delay=if self.wave.test_open.is_some(){260}else if self.wave.page.is_some()||self.wave.quick.is_some(){930}else{670};
         if stage%2==0 && at.elapsed()>Duration::from_millis(frame_delay) {
+            // При нагрузке таймер кадра может истечь до завершения раскрытия.
+            // Промежуточные стадии с заданной фазой снимаем как раньше.
+            if self.wave.test_open.is_none() && !self.wave.panels_settled() {
+                ctx.request_repaint();
+                return;
+            }
             self.wave_preview=Some((stage+1,Instant::now()));
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         } else if stage%2==1 {
@@ -5076,7 +5090,7 @@ impl TimerApp {
                         53=>self.wave.option_group=2,
                         55=>self.wave_toggle_quick(Quick::Panel(Page::Audio)),
                         57=>{self.wave_toggle_quick(Quick::Panel(Page::Audio));self.wave_go(Page::Timers);},
-                        59=>{self.wave_home(None);self.add_timer("Длинный таймер".into(),TimerMode::Timer(Duration::from_secs(4323)),true);},
+                        59=>{self.wave_home(None);self.start_new_timer("Длинный таймер".into(),TimerMode::Timer(Duration::from_secs(4323)));},
                         61=>{self.config.tray_enabled=true;self.wave_go(Page::System);self.wave.window_options=true;},
                         63=>{self.config.tray_enabled=false;self.wave_go(Page::Layout);self.wave_go(Page::Buttons);},
                         65=>{

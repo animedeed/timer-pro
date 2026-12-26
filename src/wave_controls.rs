@@ -206,7 +206,7 @@ impl TimerApp {
             }
             let events=self.wave_nav_icon(ui,Events);
             if self.wave_nav_pressed(&events,Events){self.wave_toggle_quick(Panel(Events));}
-            let r=icon_button(ui,ph::PLUS,"Быстрый запуск");self.wave_quick_timers(&r);
+            let r=icon_button(ui,ph::PLUS,"Новый таймер");self.wave_quick_timers(&r);
         });
     }
     pub(super) fn wave_quick_height(&self)->Option<f32>{
@@ -219,7 +219,7 @@ impl TimerApp {
         }
         let area=Rect::from_min_max(rect.min+vec2(14.,10.),rect.max-vec2(14.,10.));
         let mut body=ui.new_child(UiBuilder::new().max_rect(area).id_salt("body"));
-        let title=match q{Timer=>"Быстрый запуск",Panel(p)=>p.title()};
+        let title=match q{Timer=>"Новый таймер",Panel(p)=>p.title()};
         if q!=Panel(Audio){body.horizontal(|ui|{
             ui.label(egui::RichText::new(title).font(t::medium(16.)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if icon_button(ui,ph::X,"Закрыть").clicked(){self.wave_toggle_quick(q);}});
@@ -250,7 +250,7 @@ impl TimerApp {
         let width=ui.available_width();
         let (field,_)=ui.allocate_exact_size(vec2(width,34.),Sense::hover());
         let r=text_field(ui,field,Id::new("wave_timer_quick_name"),&mut self.wave.quick_title,"Название таймера",accent);
-        let mut start=(r.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter))).then_some(Some(self.config.quick_seconds[0]));
+        let mut create=(r.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter))).then_some(Some(self.config.quick_seconds[0]));
         ui.add_space(6.);
         let (line,_)=ui.allocate_exact_size(vec2(width,33.),Sense::hover());
         let w=(width-18.)/4.;
@@ -258,17 +258,17 @@ impl TimerApp {
             let rect=Rect::from_min_size(line.min+vec2(i as f32*(w+6.),0.),vec2(w,33.));
             let label=fmt_wave_time(n);
             if kit::button(ui,rect,Id::new(("wave_quick_preset",i)),Content::Text{label:&label,font:t::mono_medium(13.)},
-                if i==0{ButtonStyle::solid(accent,11)}else{ButtonStyle::secondary(11)},true).clicked(){start=Some(Some(n));}
+                if i==0{ButtonStyle::solid(accent,11)}else{ButtonStyle::secondary(11)},true).clicked(){create=Some(Some(n));}
         }
         ui.add_space(8.);
-        if row(ui,"Запустить секундомер").clicked(){start=Some(None);}
+        if row(ui,"Создать секундомер").clicked(){create=Some(None);}
         if row(ui,"Своё время и все таймеры  ›").clicked(){
             self.new_name=std::mem::take(&mut self.wave.quick_title);self.wave_go(Timers);
         }
-        if let Some(seconds)=start{
+        if let Some(seconds)=create{
             let name=std::mem::take(&mut self.wave.quick_title);
             self.add_timer(if name.trim().is_empty(){match seconds{None=>"Секундомер",Some(n) if n==self.config.quick_seconds[1]||n==self.config.quick_seconds[2]=>"Перерыв",_=>"Фокус"}.into()}else{name.trim().into()},
-                seconds.map_or(TimerMode::Stopwatch,|n|TimerMode::Timer(Duration::from_secs(n))),true);
+                seconds.map_or(TimerMode::Stopwatch,|n|TimerMode::Timer(Duration::from_secs(n))));
             self.wave.quick=None;
         }
     }
@@ -343,6 +343,7 @@ impl TimerApp {
             let control = row(8.,7.,32.);
             let (glyph,action) = if timer.is_running() { (ph::PAUSE,"Пауза") }
                 else if timer.is_finished() { (ph::PLAY,"Запустить заново") }
+                else if timer.elapsed_duration().is_zero() { (ph::PLAY,"Запустить") }
                 else { (ph::PLAY,"Продолжить") };
             if cover_button(ui,control,"note_play",glyph,action,16.,ButtonStyle::accent(accent,12),true).clicked(){
                 toggle=Some(timer_id);
@@ -392,7 +393,7 @@ impl TimerApp {
         let new_width = 129.;
         let end_width = 82.;
         let start = button(row(8.,43.,new_width),"note_start",ph::PLUS,&new_label,ButtonStyle::accent(accent,11))
-            .on_hover_text("Запустить новый таймер по этой заметке").clicked();
+            .on_hover_text("Создать таймер на паузе и привязать к заметке").clicked();
         let remind = button(row(new_width+14.,43.,bar.width()-new_width-end_width-28.),"note_reminders",
             ph::BELL,&reminder_label,ButtonStyle::secondary_bright(11)).clicked();
         let finish = button(row(bar.width()-end_width-8.,43.,end_width),"note_done",
@@ -401,8 +402,7 @@ impl TimerApp {
         if let Some(timer)=link { self.wave_toggle_note_link(timer,id); }
         if start {
             let title=self.state.notes[index].title.clone();
-            self.add_timer(title,TimerMode::Timer(Duration::from_secs(seconds)),true);
-            let timer=self.state.active_timers[0].id;
+            let timer=self.add_timer(title,TimerMode::Timer(Duration::from_secs(seconds)));
             self.wave.note_choice=Some(timer);
             self.wave_toggle_note_link(timer,id);
         }

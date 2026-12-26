@@ -155,7 +155,7 @@ impl TimerApp{
                     self.draw_cover_deck(&mut shell,p,rect,accent);
                 }
             }else if let Some(q)=self.wave.quick_last{
-                let (title,glyph)=match q{Timer=>("Быстрый запуск",ph::TIMER),Panel(p)=>(p.title(),p.icon())};
+                let (title,glyph)=match q{Timer=>("Новый таймер",ph::TIMER),Panel(p)=>(p.title(),p.icon())};
                 if let Some(mut shell)=frame.unfold(root,title,glyph,accent,light){
                     let rect=shell.max_rect();
                     self.wave_draw_quick(&mut shell,rect,q);

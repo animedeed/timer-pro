@@ -175,9 +175,28 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         system::WINDOW_TITLE,
         native_options,
         Box::new(move |cc| { let mut app=app::TimerApp::new(cc, config); if wave_fixture {app.wave_test_fixture();} Ok(Box::new(app)) }),
-    )
+    );
+    // Ошибка вывода кадра возвращается как Err и не попадает в обработчик panic.
+    if let Err(error) = &result {
+        let path = storage::get_default_path().join("window-error.log");
+        let message = format!(
+            "Timer Pro {} · {}\n{}",
+            env!("CARGO_PKG_VERSION"),
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            error
+        );
+        let _ = std::fs::write(&path, &message);
+        #[cfg(windows)]
+        if !test_profile {
+            use windows::core::HSTRING;
+            use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+            let text = HSTRING::from(format!("Ошибка окна Timer Pro 2\n{message}\n\n{}", path.display()));
+            unsafe { MessageBoxW(None, &text, &HSTRING::from("Timer Pro 2"), MB_OK | MB_ICONERROR); }
+        }
+    }
+    result
 }

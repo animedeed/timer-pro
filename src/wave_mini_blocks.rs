@@ -301,12 +301,12 @@ impl TimerApp{
                 if ringing{self.silence(true);}else{self.toggle_timer(id);}
             }
             if cover_button(ui,finish,"cover_finish",ph::CHECK,"Завершить и записать в историю",17.,ButtonStyle::secondary(17),true).clicked(){self.remove_timer(id,true);}
-            cover_button(ui,plus,"cover_plus",ph::PLUS,"Быстрый запуск",20.,ButtonStyle::ghost(t::TEXT_PRIMARY(),17),true)
+            cover_button(ui,plus,"cover_plus",ph::PLUS,"Новый таймер",20.,ButtonStyle::ghost(t::TEXT_PRIMARY(),17),true)
         }else{
             let button=Rect::from_center_size(r.right_center()-vec2(61.,0.),vec2(98.,38.));
-            kit::button(ui,button,Id::new("cover_launch"),Content::IconText{glyph:ph::PLUS,size:17.,fill:false,label:"Запуск",font:t::medium(15.),gap:5.},ButtonStyle::solid(accent,19),true)
+            kit::button(ui,button,Id::new("cover_launch"),Content::IconText{glyph:ph::PLUS,size:17.,fill:false,label:"Создать",font:t::medium(14.),gap:5.},ButtonStyle::solid(accent,19),true)
         };
-        quick.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,"Быстрый запуск"));
+        quick.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,"Новый таймер"));
         if self.wave.quick==Some(Timer){ui.painter().rect_stroke(quick.rect.expand(1.),20,Stroke::new(1.4,t::TEXT_PRIMARY()),StrokeKind::Outside);}
         self.wave_quick_timers(&quick);
     }

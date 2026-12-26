@@ -125,8 +125,16 @@ if($measure.'jarvis-listening'.H -ne $measure.'jarvis-reply'.H -or
 $allWindows=@(Import-Csv -LiteralPath (Join-Path $ui 'window.csv'))
 $islandFrame=$measure.'user-75'
 $homeVisible={([int]$_.right-[int]$_.left) -eq $islandFrame.W -and ([int]$_.bottom-[int]$_.top) -eq $islandFrame.H}
-$start75=$allWindows|Where-Object $homeVisible|Select-Object -First 1
-if(!$start75){throw 'Остров 75% не найден в области Windows.'}
+$first75=$allWindows|Where-Object $homeVisible|Select-Object -First 1
+if(!$first75){throw 'Остров 75% не найден в области Windows.'}
+# При изменении масштаба Windows иногда обновляет маску раньше размера окна.
+# Учитываем только свою смену масштаба до открытия первой панели.
+$start75=$first75
+foreach($event in $allWindows){
+    if([long]$event.ms -le [long]$first75.ms){continue}
+    if([long]$event.ms -gt [long]$first75.ms+150 -or !($event|Where-Object $homeVisible)){break}
+    $start75=$event
+}
 $observed=@($allWindows|Where-Object {[long]$_.ms -ge [long]$start75.ms})
 $layouts=@($observed|Group-Object x,y,width,height)
 if($layouts.Count -ne 1 -or $observed.Count -lt 12){throw "Окно изменилось или не хватило замеров. См. $ui\window.csv"}
